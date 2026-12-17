@@ -1,0 +1,28 @@
+node_modules/
+dist/
+dist-ssr/
+*.local
+.env
+.env.*
+!.env.example
+
+# Tauri
+src-tauri/target/
+src-tauri/gen/
+src-tauri/Cargo.lock.bak
+
+# Build / test çıktıları
+*.log
+*.tsbuildinfo
+test-results/
+playwright-report/
+tmp-diag/
+.blobstore/
+screenshots/*.tmp.png
+
+# Araçlar
+.agents/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

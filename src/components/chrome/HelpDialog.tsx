@@ -1,0 +1,149 @@
+import { Dialog } from '../ui/Dialog';
+import { Button } from '../ui/Button';
+import { DataLocation } from './DataLocation';
+import { useStore } from '../../state/store';
+import { useT } from '../../i18n/useT';
+import type { MessageKey } from '../../i18n';
+
+interface ShortcutRow {
+  keys: string;
+  labelKey: MessageKey;
+}
+
+const TOOL_ROWS: ShortcutRow[] = [
+  { keys: 'V', labelKey: 'tool.select' },
+  { keys: 'H', labelKey: 'help.sc.panHand' },
+  { keys: 'R', labelKey: 'tool.rectangle' },
+  { keys: 'O', labelKey: 'tool.ellipse' },
+  { keys: 'D', labelKey: 'tool.diamond' },
+  { keys: 'S', labelKey: 'tool.star' },
+  { keys: 'A', labelKey: 'tool.arrow' },
+  { keys: 'L', labelKey: 'tool.line' },
+  { keys: 'M', labelKey: 'tool.formula' },
+  { keys: 'T', labelKey: 'tool.text' },
+  { keys: 'P', labelKey: 'tool.freehand' },
+  { keys: 'E', labelKey: 'tool.eraser' },
+];
+
+const EDIT_ROWS: ShortcutRow[] = [
+  { keys: 'Ctrl Z', labelKey: 'topbar.undo' },
+  { keys: 'Ctrl Shift Z / Ctrl Y', labelKey: 'topbar.redo' },
+  { keys: 'Ctrl C / Ctrl V', labelKey: 'help.sc.copyPaste' },
+  { keys: 'Ctrl D', labelKey: 'help.sc.duplicate' },
+  { keys: 'Delete / Backspace', labelKey: 'help.sc.delete' },
+  { keys: 'Ctrl A', labelKey: 'help.sc.selectAll' },
+  { keys: 'Enter', labelKey: 'help.sc.editSelected' },
+  { keys: 'Arrows', labelKey: 'help.sc.nudge' },
+];
+
+const VIEW_ROWS: ShortcutRow[] = [
+  { keys: 'Space + drag', labelKey: 'help.sc.panCanvas' },
+  { keys: 'Wheel', labelKey: 'help.sc.pan' },
+  { keys: 'Ctrl + wheel', labelKey: 'help.sc.zoomPointer' },
+  { keys: 'F', labelKey: 'studio.focus' },
+  { keys: 'Shift 1', labelKey: 'studio.locate' },
+  { keys: 'Ctrl 0', labelKey: 'help.sc.fit' },
+  { keys: 'Ctrl 1', labelKey: 'help.sc.actual' },
+  { keys: 'Ctrl S', labelKey: 'help.sc.save' },
+  { keys: 'Ctrl Shift E', labelKey: 'help.sc.export' },
+  { keys: 'Ctrl Shift C', labelKey: 'help.sc.copyImage' },
+  { keys: '?', labelKey: 'help.sc.help' },
+  { keys: 'Esc', labelKey: 'help.sc.escape' },
+];
+
+function ShortcutTable({ rows }: { rows: ShortcutRow[] }) {
+  const t = useT();
+  return (
+    <dl className="shortcut-table">
+      {rows.map((row) => (
+        <div className="shortcut-row" key={row.keys}>
+          <dt>
+            <kbd>{row.keys}</kbd>
+          </dt>
+          <dd>{t(row.labelKey)}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+export function HelpDialog() {
+  const hasKeyboard = useStore((s) => s.hasKeyboard);
+  const closeDialog = useStore((s) => s.closeDialog);
+  const openDialog = useStore((s) => s.openDialog);
+  const t = useT();
+
+  return (
+    <Dialog
+      title={t('help.title')}
+      description={t('help.description')}
+      onClose={closeDialog}
+      width="lg"
+      footer={
+        <>
+          <button type="button" className="link-btn" onClick={() => openDialog('aiInk')}>
+            {t('ai.title')}
+          </button>
+          <button type="button" className="link-btn" onClick={() => openDialog('limits')}>
+            {t('help.readLimits')}
+          </button>
+          <div className="dialog-footer-actions">
+            <Button variant="primary" onClick={closeDialog}>
+              {t('help.gotIt')}
+            </Button>
+          </div>
+        </>
+      }
+    >
+      <div className="help-intro">
+        <div className="help-step">
+          <span className="help-step-number">1</span>
+          <div>
+            <strong>{t('help.step1Title')}</strong>
+            <p>{t('help.step1Copy')}</p>
+          </div>
+        </div>
+        <div className="help-step">
+          <span className="help-step-number">2</span>
+          <div>
+            <strong>{t('help.step2Title')}</strong>
+            <p>{t('help.step2Copy')}</p>
+          </div>
+        </div>
+        <div className="help-step">
+          <span className="help-step-number">3</span>
+          <div>
+            <strong>{t('help.step3Title')}</strong>
+            <p>{t('help.step3Copy')}</p>
+          </div>
+        </div>
+      </div>
+
+      {hasKeyboard ? (
+        <div className="shortcut-columns">
+          <section>
+            <h3>{t('help.tools')}</h3>
+            <ShortcutTable rows={TOOL_ROWS} />
+          </section>
+          <section>
+            <h3>{t('help.edit')}</h3>
+            <ShortcutTable rows={EDIT_ROWS} />
+          </section>
+          <section>
+            <h3>{t('help.view')}</h3>
+            <ShortcutTable rows={VIEW_ROWS} />
+          </section>
+        </div>
+      ) : (
+        <p className="help-note help-note-touch">{t('help.keyboardHint')}</p>
+      )}
+
+      <div className="help-note">
+        <strong>{t('help.noteTitle')}</strong>
+        {t('help.noteBody')}
+      </div>
+
+      <DataLocation />
+    </Dialog>
+  );
+}

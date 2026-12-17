@@ -1,0 +1,67 @@
+# Drawizz
+
+Yerel öncelikli, hesap gerektirmeyen bir çizim tahtası: Windows masaüstü (Tauri) ve Android tablet için.
+Hiçbir bulut, üyelik veya telemetri yoktur; tahtalarınız cihazınızda kalır.
+
+![Drawizz koyu tema](screenshots/01-dark-sample.png)
+
+## Özellikler
+
+- Dikdörtgen, elips, elmas, yıldız, üçgen, beşgen, altıgen, çizgi, ok ve serbest çizim araçları.
+- Kalemle çizilen şekiller bırakıldığında şekle dönüşür (daire, kutu, elmas, yıldız vb.).
+- Taşıma, 8 kollu boyutlandırma, çoğaltma, sıralama, kilitleme ve etiketleme.
+- Şekillere bağlanan oklar: şekil taşındığında veya boyutlandığında ok birlikte gelir.
+- 39 şablon (integral, türev, ikinci dereceden denklemler, birim çember dahil).
+- **M** tuşuyla matematik yazımı: yerel MathJax TeX fontuyla çevrimdışı SVG/PNG çıktısı,
+  Türkçe ifadeleri LaTeX'e çevirme desteği.
+- Piramit öğesi (2-8 düzenlenebilir seviye).
+- Yerel otomatik kayıt ve tahta başına 10 adet dönüşümlü anlık görüntü.
+- SVG, PNG, `.drawizz` tahta dosyası ve tüm tahtaların yedeği olarak dışa/içe aktarma.
+- Birden çok tahta: satır içi yeniden adlandırma, çoğaltma, silme.
+- Klavye öncelikli düzenleme, geri al/yinele, ekrana sığdırma, açık/koyu tuval.
+- Türkçe ve İngilizce arayüz; sistem diline göre otomatik seçilir.
+- `.excalidraw` dosyalarını tek yönlü içe aktarma (şekil, metin, ok, bağlantı, renk, serbest çizim).
+- Aynı yerel Wi-Fi ağındaki iki cihaz arasında sunucusuz tahta aktarımı (Sync).
+
+## Neler yok
+
+- Çok oyunculu düzenleme, yorumlar, canlı oturumlar, ekip çalışma alanları.
+- Bulut senkronizasyonu, internet senkronizasyonu veya kullanıcı hesabı.
+- Sunum modu, kurumsal yönetim (SSO, rol, denetim kaydı).
+- Excalidraw/Miro/Figma/PowerPoint ile gidiş-dönüş uyumluluğu (yalnızca tek yönlü okuma).
+
+## İndirme
+
+Hazır kurulum dosyaları GitHub **Releases** bölümündedir:
+
+- `Drawizz_1.5.10_x64-setup.exe` — Windows kurulumu
+- `Drawizz_1.5.10_x64_en-US.msi` — Windows MSI kurulumu
+- `Drawizz-1.5.10-tablet-arm64.apk` — Android tablet (arm64)
+
+> Not: Kurulum dosyaları imza sertifikasıyla değil, geliştirme anahtarıyla paketlenmiştir.
+
+## Kaynaktan çalıştırma
+
+Gereksinimler: Windows 10/11, WebView2 çalışma zamanı, Node.js 20+, npm 10+.
+Kurulum dosyası üretmek için ayrıca Rust (rustup) ve MSVC C++ derleme araçları gerekir.
+
+```powershell
+npm install
+npm run dev          # Vite geliştirme sunucusu: http://localhost:1420
+npm run tauri:dev    # Masaüstü penceresinde çalıştır
+npm run tauri:build  # Kurulum dosyası üret
+```
+
+`start-dev.bat` dosyasına çift tıklamak da geliştirme sürümünü açar.
+
+## Veriler ve gizlilik
+
+- Tahtalar, ayarlar ve anlık görüntüler yalnızca bu cihazda tutulur.
+- Uygulama çalışma zamanında hiçbir sunucuya istek atmaz; tek ağ kullanımı, sizin başlattığınız
+  yerel Wi-Fi eşleştirmesidir (aynı ağdaki iki cihaz arasında doğrudan bağlantı).
+- Yedek almak için **Export → All boards** ile `.drawizz` dosyası çıkarabilirsiniz.
+
+## Lisans
+
+MIT — ayrıntılar için [LICENSE](LICENSE) dosyasına bakın.
+Üçüncü taraf bileşenler ve lisansları için [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

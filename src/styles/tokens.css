@@ -1,0 +1,107 @@
+:root {
+  color-scheme: dark;
+
+  --canvas: #0a0c10;
+  --canvas-dot: rgba(255, 255, 255, 0.06);
+  --chrome: #0f1116;
+  --chrome-raised: #161920;
+  --chrome-hover: #1c2028;
+  --chrome-active: #252a34;
+  --hairline: rgba(255, 255, 255, 0.07);
+  --hairline-strong: rgba(255, 255, 255, 0.13);
+
+  --text: #eef0f4;
+  --text-muted: #a3abb7;
+  --text-faint: #7f8895;
+
+  --accent: #f3ae4b;
+  --accent-strong: #ffc46b;
+  --accent-ink: #1b1204;
+  --accent-soft: rgba(243, 174, 75, 0.12);
+  --accent-line: rgba(243, 174, 75, 0.34);
+
+  --selection: #6ba6ff;
+  --selection-soft: rgba(107, 166, 255, 0.15);
+  --success: #57d68d;
+  --success-soft: rgba(87, 214, 141, 0.12);
+  --danger: #ff6f70;
+  --danger-soft: rgba(255, 111, 112, 0.12);
+  --warning: #f3ae4b;
+  --warning-soft: rgba(243, 174, 75, 0.11);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 14px 34px -14px rgba(0, 0, 0, 0.7), 0 2px 8px rgba(0, 0, 0, 0.28);
+  --shadow-lg: 0 34px 80px -28px rgba(0, 0, 0, 0.86), 0 8px 24px rgba(0, 0, 0, 0.4);
+  --shadow-glow: 0 8px 26px -12px rgba(243, 174, 75, 0.5);
+
+  --r-sm: 8px;
+  --r-md: 11px;
+  --r-lg: 15px;
+  --r-xl: 20px;
+
+  --font-ui:
+    'Inter Variable', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system,
+    sans-serif;
+  --font-display: 'Sora Variable', 'Inter Variable', 'Segoe UI Variable Display', 'Segoe UI',
+    system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', 'Consolas', ui-monospace, monospace;
+  --font-serif: 'Source Serif 4 Variable', 'Source Serif 4', Georgia, serif;
+  --font-hand: 'Caveat Variable', 'Caveat', 'Segoe Print', cursive;
+
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-fast: 120ms;
+  --dur: 180ms;
+  --dur-slow: 280ms;
+
+  --topbar-h: 56px;
+  --rail-w: 58px;
+  --inspector-w: 292px;
+
+  --topbar-bg: rgba(15, 17, 22, 0.84);
+  --panel-bg: #0d0f14;
+  --glass: color-mix(in srgb, var(--chrome) 82%, transparent);
+  --glass-strong: color-mix(in srgb, var(--chrome-raised) 92%, transparent);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+
+  --canvas: #f5f2ea;
+  --canvas-dot: rgba(30, 27, 22, 0.15);
+  --chrome: #fcfaf6;
+  --chrome-raised: #ffffff;
+  --chrome-hover: #f2eee5;
+  --chrome-active: #e8e2d6;
+  --hairline: rgba(30, 27, 22, 0.09);
+  --hairline-strong: rgba(30, 27, 22, 0.16);
+
+  --text: #1c1a16;
+  --text-muted: #5e594f;
+  --text-faint: #756f62;
+
+  --accent: #9b5700;
+  --accent-strong: #7f4600;
+  --accent-ink: #fff8ee;
+  --accent-soft: rgba(155, 87, 0, 0.1);
+  --accent-line: rgba(155, 87, 0, 0.28);
+
+  --selection: #2569c9;
+  --selection-soft: rgba(37, 105, 201, 0.12);
+  --success: #167a3e;
+  --success-soft: rgba(22, 122, 62, 0.1);
+  --danger: #b3261e;
+  --danger-soft: rgba(179, 38, 30, 0.09);
+  --warning: #8a4d00;
+  --warning-soft: rgba(138, 77, 0, 0.09);
+
+  --shadow-sm: 0 1px 2px rgba(60, 50, 30, 0.12);
+  --shadow-md: 0 14px 32px -16px rgba(60, 50, 30, 0.3), 0 2px 8px rgba(60, 50, 30, 0.08);
+  --shadow-lg: 0 34px 72px -30px rgba(60, 50, 30, 0.36), 0 8px 22px rgba(60, 50, 30, 0.12);
+  --shadow-glow: 0 8px 24px -14px rgba(155, 87, 0, 0.35);
+
+  --topbar-bg: rgba(252, 250, 246, 0.86);
+  --panel-bg: #f8f5ee;
+  --glass: color-mix(in srgb, var(--chrome) 84%, transparent);
+  --glass-strong: color-mix(in srgb, var(--chrome-raised) 94%, transparent);
+}

@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capability for the Drawizz main window. Filesystem, shell and updater permissions are not granted. The native HTTP client exists only for handwriting-recognition calls to a provider the user configures themselves, so any https endpoint may be reached while no file or shell access is opened. Webview zoom is allowed so the interface text size can follow the in-app setting.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "core:webview:allow-set-webview-zoom",
+    {
+      "identifier": "http:default",
+      "allow": [
+        { "url": "https://**" },
+        { "url": "http://localhost:**" },
+        { "url": "http://127.0.0.1:**" }
+      ]
+    }
+  ]
+}

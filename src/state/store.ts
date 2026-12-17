@@ -1,0 +1,2075 @@
+import { create } from 'zustand';
+import { buildSyncBundle } from './sync';
+import { hostSyncStart, hostSyncStop, isDesktopShell } from './tauriSync';
+import { setActiveLang, t, type Lang, type MessageKey } from '../i18n';
+import {
+  createId,
+  createScene,
+  estimateTextHeight,
+  estimateTextWidth,
+  INK,
+  MUTED,
+} from '../domain/factory';
+import {
+  addElements,
+  alignElements,
+  type Alignment,
+  bringForward,
+  bringToFront,
+  deleteElements,
+  duplicateElements,
+  moveElements,
+  patchElement,
+  patchElements,
+  primaryElement,
+  replaceElement,
+  reorderLayer,
+  rotateElements,
+  rotationOf,
+  sendBackward,
+  sendToBack,
+  selectionCenter,
+  toggleLock,
+  updateShapeLabel,
+  type SceneShapes,
+} from '../domain/operations';
+import { syncBindings } from '../domain/bindings';
+import {
+  emptyHistory,
+  undoHistory,
+  redoHistory,
+  withSnapshot,
+  type History,
+} from '../domain/history';
+import { sanitizeName, validateName } from '../domain/validate';
+import { sceneMetaOf } from '../domain/serialize';
+import {
+  viewportForBounds,
+  clamp,
+  normalizeAngle,
+  zoomAtPoint,
+  boundsOfElements,
+} from '../domain/geometry';
+import {
+  isShape,
+  LIMITS,
+  type Element,
+  type FontFamily,
+  type SceneDoc,
+  type SceneMeta,
+  type Style,
+  type Tool,
+  type SaveStatus,
+  type Viewport,
+} from '../domain/types';
+import { createSampleScene } from '../samples/sample-scene';
+import {
+  clearBackups,
+  deleteScene as deleteSceneFromDb,
+  getBackup,
+  getMeta,
+  getScene,
+  listScenes,
+  saveScene,
+  setMeta,
+  StorageError,
+} from './db';
+import { selectionDoc, selectionFileName } from '../domain/selection';
+import { copySceneToClipboard, inkForDocument } from '../utils/clipboard';
+import { downloadBlob } from '../utils/download';
+import { sceneToPngBlob, sceneToSvg } from '../domain/exporters';
+
+export type Theme = 'dark' | 'light';
+export type RailMode = 'docked' | 'floating' | 'top' | 'bottom';
+export type DialogName =
+  | 'help'
+  | 'import'
+  | 'export'
+  | 'limits'
+  | 'backup'
+  | 'sync'
+  | 'cleanup'
+  | 'templates'
+  | 'transfer'
+  | 'formula'
+  | 'aiInk'
+  | null;
+export type ToastTone = 'info' | 'success' | 'error' | 'warning';
+
+export interface Toast {
+  id: string;
+  message: string;
+  tone: ToastTone;
+}
+
+export interface ConfirmRequest {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  tone: 'danger' | 'normal';
+  onConfirm: () => void | Promise<void>;
+}
+
+interface ApplyOptions {
+  rememberView?: boolean;
+  history?: boolean;
+  historyKey?: string;
+  select?: string[];
+  touch?: boolean;
+}
+
+export interface AppStore {
+  doc: SceneDoc | null;
+  scenes: SceneMeta[];
+  loading: boolean;
+  loadingError: string | null;
+  storageAvailable: boolean;
+  storageError: string | null;
+  saveStatus: SaveStatus;
+  lastSavedAt: string | null;
+  saveError: string | null;
+  revision: number;
+  savedRevision: number;
+  history: History;
+  lastHistoryKey: { key: string; at: number } | null;
+  selection: string[];
+  hoveredId: string | null;
+  editingId: string | null;
+  tool: Tool;
+  theme: Theme;
+  lang: Lang;
+  /** True when a physical keyboard has been seen, so shortcut hints are worth showing. */
+  hasKeyboard: boolean;
+  uiScale: number;
+  textSize: number;
+  paletteOpen: boolean;
+  sidebar: 'boards' | null;
+  inspectorOpen: boolean;
+  reducedMotion: boolean;
+  toggleMotion: () => void;
+  reorderLayer: (id: string, target: string, above: boolean) => void;
+  revealLayers: () => void;
+  focusMode: boolean;
+  toggleFocus: () => void;
+  penColor: string | null;
+  penWidth: number;
+  penFill: boolean;
+  alignSelection: (mode: Alignment) => void;
+  zoomToSelection: (behavior?: ScrollBehavior) => void;
+  dialog: DialogName;
+  /** Where the formula being typed will land, in board coordinates. */
+  formulaAnchor: { x: number; y: number } | null;
+  /** When set, the formula dialog edits this element instead of inserting a new one. */
+  formulaEditingId: string | null;
+  pendingImportFile: File | null;
+  confirm: ConfirmRequest | null;
+  toasts: Toast[];
+  announcement: { text: string; nonce: number };
+  canvasSize: { w: number; h: number };
+  clipboard: Element[];
+  /**
+   * When the in-app clipboard was last written. A WebView can hide the plain-text marker
+   * from a paste event, so a recent copy is the other signal that an incoming image is
+   * really our own selection and must come back as editable elements, not a screenshot.
+   */
+  clipboardAt: number;
+  exportScale: number;
+  penOnly: boolean;
+  palmRejection: boolean;
+  penDetected: boolean;
+  snapOnHold: boolean;
+  snapOnRelease: boolean;
+  historyDepth: number;
+  inspectorWidth: number;
+  railMode: RailMode;
+  /** Level of the selected pyramid the canvas last pointed at, so the inspector focuses it. */
+  pyramidFocusRow: number | null;
+  syncHost: { port: number; code: string; ips: string[] } | null;
+
+  boot: () => Promise<void>;
+  flushSave: () => Promise<boolean>;
+  saveNow: () => Promise<void>;
+  reopenStorage: () => Promise<void>;
+
+  setCanvasSize: (w: number, h: number) => void;
+  setTheme: (theme: Theme) => void;
+  toggleTheme: () => void;
+  setLang: (lang: Lang) => void;
+  toggleLang: () => void;
+  setTool: (tool: Tool) => void;
+  setHovered: (id: string | null) => void;
+  select: (ids: string[], additive?: boolean) => void;
+  selectAll: () => void;
+  clearSelection: () => void;
+  toggleSelected: (id: string) => void;
+  setEditing: (id: string | null) => void;
+  focusPyramidRow: (row: number | null) => void;
+
+  beginHistory: () => void;
+  applyShapes: (shapes: SceneShapes, options?: ApplyOptions) => void;
+  addElementsCommit: (
+    els: Element[],
+    options?: { select?: boolean; rememberView?: boolean },
+  ) => void;
+  updateElement: (id: string, updater: Partial<Element> | ((el: Element) => Element)) => void;
+  updateSelectedStyle: (patch: Partial<Style>) => void;
+  updateSelectedFontSize: (size: number) => void;
+  updateSelectedFontFamily: (family: FontFamily) => void;
+  updateSelectedAlign: (align: 'left' | 'center' | 'right') => void;
+  updateSelectedArrowhead: (head: 'none' | 'end' | 'both') => void;
+  setSelectionAngle: (degrees: number) => void;
+  updateLabel: (id: string, text: string) => void;
+  updatePyramidRows: (id: string, rows: string[]) => void;
+  deleteSelection: () => void;
+  duplicateSelection: () => void;
+  copySelection: () => void;
+  paste: () => void;
+  /** Copies the selection as an image so Word/LibreOffice can paste it. */
+  copySelectionImage: (options?: {
+    background?: string | null;
+    silent?: boolean;
+  }) => Promise<boolean>;
+  /** Downloads just the selection as SVG or PNG. */
+  exportSelection: (format: 'svg' | 'png') => Promise<boolean>;
+  /** Moves/copies the selection into another board of this device. */
+  transferSelectionToBoard: (boardId: string) => Promise<boolean>;
+  nudge: (dx: number, dy: number) => void;
+  arrangeSelection: (kind: 'front' | 'back' | 'forward' | 'backward') => void;
+  toggleLockSelected: () => void;
+  toggleLock: (id: string) => void;
+  undo: () => void;
+  redo: () => void;
+
+  setViewport: (viewport: Viewport) => void;
+  panBy: (dx: number, dy: number) => void;
+  zoomAt: (factor: number, sx: number, sy: number) => void;
+  zoomIn: () => void;
+  zoomOut: () => void;
+  fitToContent: (behavior?: ScrollBehavior) => void;
+  actualSize: () => void;
+  toggleGrid: () => void;
+  toggleSnap: () => void;
+  setPenOnly: (value: boolean) => void;
+  setPalmRejection: (value: boolean) => void;
+  notePenDetected: () => void;
+  setSnapOnHold: (value: boolean) => void;
+  setSnapOnRelease: (value: boolean) => void;
+  setHistoryDepth: (depth: number) => void;
+  setInspectorWidth: (width: number) => void;
+  setRailMode: (mode: RailMode) => void;
+  startSyncHost: () => Promise<void>;
+  stopSyncHost: () => Promise<void>;
+  refreshAfterSync: () => Promise<void>;
+  saveViewportQuietly: () => Promise<void>;
+
+  createBoard: (name?: string) => Promise<void>;
+  switchBoard: (id: string) => Promise<boolean>;
+  renameBoard: (id: string, name: string) => Promise<string | null>;
+  duplicateBoard: (id: string) => Promise<void>;
+  deleteBoard: (id: string) => Promise<void>;
+  importScenes: (scenes: SceneDoc[], options?: { fit?: boolean }) => Promise<void>;
+  restoreBackup: (key: number) => Promise<void>;
+  clearUndoHistory: () => void;
+  clearSnapshots: (scope: 'board' | 'all') => Promise<number>;
+  deleteSampleBoards: () => Promise<number>;
+
+  openPalette: () => void;
+  closePalette: () => void;
+  openDialog: (dialog: DialogName) => void;
+  closeDialog: () => void;
+  openFormulaDialog: (anchor: { x: number; y: number }, editingId?: string | null) => void;
+  openImportWithFile: (file: File) => void;
+  clearPendingImportFile: () => void;
+  setSidebar: (sidebar: 'boards' | null) => void;
+  toggleInspector: () => void;
+  setHasKeyboard: (value: boolean) => void;
+  setUiScale: (value: number) => void;
+  setTextSize: (value: number) => void;
+  requestConfirm: (request: ConfirmRequest) => void;
+  closeConfirm: () => void;
+  toast: (message: string, tone?: ToastTone) => void;
+  dismissToast: (id: string) => void;
+  announce: (text: string) => void;
+}
+
+/** Preference keys are namespaced per app name; the legacy prefix is migrated once below. */
+const PREF_KEYS = [
+  'theme',
+  'lang',
+  'rail-mode',
+  'history-depth',
+  'pen-only',
+  'snap-on-hold',
+  'inspector-width',
+] as const;
+
+const pref = (name: string) => `drawizz-${name}`;
+
+export function migratePreferences(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    for (const name of PREF_KEYS) {
+      const next = pref(name);
+      const legacy = `draviz-${name}`;
+      if (localStorage.getItem(next) === null) {
+        const old = localStorage.getItem(legacy);
+        if (old !== null) localStorage.setItem(next, old);
+      }
+      localStorage.removeItem(legacy);
+    }
+  } catch {
+    /* Preferences are optional. */
+  }
+}
+
+migratePreferences();
+
+const THEME_KEY = pref('theme');
+const LANG_KEY = pref('lang');
+
+/**
+ * Shortcut hints are only useful with a real keyboard. A tablet shows none until a
+ * keyboard is paired, and a paired one announces itself with a keydown.
+ */
+function initialKeyboard(): boolean {
+  if (typeof matchMedia === 'undefined') return true;
+  return matchMedia('(any-pointer: fine)').matches;
+}
+
+export const UI_SCALE_MIN = 0.85;
+export const UI_SCALE_MAX = 1.4;
+export const UI_SCALES = [0.9, 1, 1.15, 1.3] as const;
+
+function initialUiScale(): number {
+  if (typeof localStorage === 'undefined') return 1;
+  try {
+    const raw = Number(localStorage.getItem(pref('ui-scale')));
+    if (Number.isFinite(raw) && raw > 0) {
+      return Math.min(UI_SCALE_MAX, Math.max(UI_SCALE_MIN, raw));
+    }
+  } catch {
+    /* Preference fallback. */
+  }
+  return 1;
+}
+function initialTheme(): Theme {
+  if (typeof localStorage !== 'undefined') {
+    const stored = localStorage.getItem(THEME_KEY);
+    if (stored === 'light' || stored === 'dark') return stored;
+  }
+  if (typeof matchMedia !== 'undefined' && matchMedia('(prefers-color-scheme: light)').matches) {
+    return 'light';
+  }
+  return 'dark';
+}
+
+function initialLang(): Lang {
+  if (typeof localStorage !== 'undefined') {
+    const stored = localStorage.getItem(LANG_KEY);
+    if (stored === 'en' || stored === 'tr') return stored;
+  }
+  if (typeof navigator !== 'undefined') {
+    const language = navigator.language || '';
+    if (language.toLowerCase().startsWith('tr')) return 'tr';
+  }
+  return 'en';
+}
+
+applyTheme(initialTheme());
+setActiveLang(initialLang());
+
+export function applyTheme(theme: Theme): void {
+  if (typeof document !== 'undefined') {
+    document.documentElement.dataset.theme = theme;
+  }
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem(THEME_KEY, theme);
+  }
+}
+
+function readFlag(key: string, fallback: boolean): boolean {
+  if (typeof localStorage === 'undefined') return fallback;
+  try {
+    const stored = localStorage.getItem(key);
+    if (stored === '1') return true;
+    if (stored === '0') return false;
+  } catch {
+    /* Preference fallback. */
+  }
+  return fallback;
+}
+
+function writeFlag(key: string, value: boolean): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(key, value ? '1' : '0');
+  } catch {
+    /* Preference persistence is best effort. */
+  }
+}
+
+function writeStr(key: string, value: string): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* Preference persistence is best effort. */
+  }
+}
+
+function initialRailMode(): RailMode {
+  if (typeof localStorage === 'undefined') return 'floating';
+  try {
+    const stored = localStorage.getItem(pref('rail-mode'));
+    if (stored === 'floating' || stored === 'top' || stored === 'bottom' || stored === 'docked') {
+      return stored;
+    }
+    return 'floating';
+  } catch {
+    return 'floating';
+  }
+}
+
+function readNumber(key: string, fallback: number, min: number, max: number): number {
+  if (typeof localStorage === 'undefined') return fallback;
+  try {
+    const stored = localStorage.getItem(key);
+    // A missing key must fall back to the default, not to `Number(null) === 0`,
+    // which used to clamp every unset numeric preference down to its minimum.
+    if (stored === null || stored.trim() === '') return fallback;
+    const raw = Number(stored);
+    if (Number.isFinite(raw)) return clamp(Math.round(raw), min, max);
+  } catch {
+    /* Preference fallback. */
+  }
+  return fallback;
+}
+
+function writeNumber(key: string, value: number): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(key, String(value));
+  } catch {
+    /* Preference persistence is best effort. */
+  }
+}
+
+function initialExportScale(): number {
+  const raw = Number(import.meta.env.VITE_EXPORT_SCALE);
+  return Number.isFinite(raw) && raw >= 1 && raw <= 4 ? raw : 2;
+}
+
+function upsertMeta(metas: SceneMeta[], meta: SceneMeta): SceneMeta[] {
+  const rest = metas.filter((m) => m.id !== meta.id);
+  return [meta, ...rest].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+}
+
+function uniqueName(existing: string[], base: string): string {
+  const clean = sanitizeName(base) || 'Untitled board';
+  if (!existing.includes(clean)) return clean;
+  let i = 2;
+  while (existing.includes(`${clean} ${i}`)) i++;
+  return `${clean} ${i}`;
+}
+
+function remapInk(doc: SceneDoc, theme: Theme): SceneDoc {
+  const other = theme === 'light' ? 'dark' : 'light';
+  const map = new Map<string, string>([
+    [INK[other].toLowerCase(), INK[theme]],
+    [MUTED[other].toLowerCase(), MUTED[theme]],
+  ]);
+  let changed = false;
+  const elements: Record<string, Element> = { ...doc.elements };
+  for (const [id, el] of Object.entries(elements)) {
+    const replacement = map.get(el.style.stroke.toLowerCase());
+    if (replacement) {
+      elements[id] = { ...el, style: { ...el.style, stroke: replacement } };
+      changed = true;
+    }
+  }
+  return changed ? { ...doc, elements } : doc;
+}
+
+/**
+ * Applies the ink swap to every stored board, not just the open one. Element colours are
+ * literal hex values, so a board drawn while the app was dark keeps near-white strokes
+ * forever; opened later in the light theme it reads as washed out. Only the two theme
+ * inks are rewritten, so a colour the user picked by hand is never touched.
+ */
+async function remapInkOnAllBoards(theme: Theme, skip: string | null): Promise<boolean> {
+  let anyChanged = false;
+  try {
+    const metas = await listScenes();
+    for (const meta of metas) {
+      if (meta.id === skip) continue;
+      const doc = await getScene(meta.id);
+      if (!doc) continue;
+      const next = remapInk(doc, theme);
+      if (next === doc) continue;
+      await saveScene(next, { backup: false });
+      anyChanged = true;
+    }
+    if (anyChanged) {
+      const metas2 = await listScenes();
+      useStore.setState({ scenes: metas2 });
+    }
+  } catch {
+    /* A theme switch must never fail because one board could not be rewritten. */
+  }
+  return anyChanged;
+}
+
+let bootStarted: Promise<void> | null = null;
+let saveInFlight: Promise<boolean> | null = null;
+let announcementNonce = 0;
+let viewportTimer: number | null = null;
+
+function scheduleViewportSave(): void {
+  if (typeof window === 'undefined') return;
+  if (viewportTimer !== null) window.clearTimeout(viewportTimer);
+  viewportTimer = window.setTimeout(() => {
+    viewportTimer = null;
+    void useStore.getState().saveViewportQuietly();
+  }, 900);
+}
+
+export const useStore = create<AppStore>()((set, get) => {
+  let newSample: SceneDoc | null = null;
+  let cancelNavigation: (() => void) | undefined;
+
+  // Only explicit navigation commands glide. Input, loading a board and inserting
+  // a template always take precedence, even halfway through the trip.
+  function navigateTo(target: Viewport, behavior?: ScrollBehavior) {
+    cancelNavigation?.();
+    const start = get().doc?.appState.viewport;
+    if (
+      !start ||
+      behavior !== 'smooth' ||
+      get().reducedMotion ||
+      typeof window === 'undefined' ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      get().setViewport(target);
+      return;
+    }
+    const began = performance.now();
+    let last = get().doc;
+    const controller = new AbortController();
+    let frame = 0;
+    function stop() {
+      window.cancelAnimationFrame(frame);
+      controller.abort();
+      cancelNavigation = undefined;
+    }
+    cancelNavigation = stop;
+    for (const event of ['pointerdown', 'wheel', 'keydown'])
+      window.addEventListener(event, stop, {
+        capture: true,
+        passive: true,
+        signal: controller.signal,
+      });
+    const step = (now: number) => {
+      if (get().doc !== last) {
+        stop();
+        return;
+      }
+      const t = clamp((now - began) / 350, 0, 1);
+      const progress = 1 - (1 - t) ** 3;
+      const mix = (a: number, b: number) => a + (b - a) * progress;
+      get().setViewport({
+        x: mix(start.x, target.x),
+        y: mix(start.y, target.y),
+        zoom: mix(start.zoom, target.zoom),
+      });
+      last = get().doc;
+      if (t < 1) frame = window.requestAnimationFrame(step);
+      else stop();
+    };
+    frame = window.requestAnimationFrame(step);
+  }
+
+  function fitBounds(
+    bounds: ReturnType<typeof boundsOfElements>,
+    maxZoom: number,
+    behavior?: ScrollBehavior,
+  ) {
+    const { canvasSize } = get();
+    const smallestSide = Math.min(canvasSize.w, canvasSize.h);
+    const padding = Math.round(Math.min(96, Math.max(20, smallestSide * 0.07)));
+    const mode = get().focusMode ? null : get().railMode;
+    const left = mode === 'floating' ? (canvasSize.w < 610 ? 54 : 72) : 0;
+    const top = mode === 'top' ? 72 : 0;
+    const bottom = mode === 'bottom' ? 115 : 46;
+    const fit = viewportForBounds(
+      bounds,
+      canvasSize.w - left,
+      canvasSize.h - top - bottom,
+      padding,
+      maxZoom,
+    );
+    navigateTo({ ...fit, x: fit.x + left, y: fit.y + top }, behavior);
+  }
+
+  const shapesNow = (): SceneShapes | null => {
+    const doc = get().doc;
+    return doc ? { elements: doc.elements, order: doc.order } : null;
+  };
+
+  const pruneSelection = (ids: string[], elements: Record<string, Element>): string[] =>
+    ids.filter((id) => elements[id] && !elements[id]?.hidden);
+
+  const applyShapes = (shapes: SceneShapes, options: ApplyOptions = {}) => {
+    const doc = get().doc;
+    if (!doc) return;
+    const now = Date.now();
+    let history = get().history;
+    let lastHistoryKey = get().lastHistoryKey;
+    if (options.history) {
+      const previous = { elements: doc.elements, order: doc.order };
+      const canCoalesce =
+        options.historyKey !== undefined &&
+        lastHistoryKey !== null &&
+        lastHistoryKey.key === options.historyKey &&
+        now - lastHistoryKey.at < 700;
+      if (!canCoalesce) {
+        history = withSnapshot(
+          history,
+          options.rememberView ? { ...previous, viewport: doc.appState.viewport } : previous,
+        );
+      }
+      lastHistoryKey = options.historyKey ? { key: options.historyKey, at: now } : null;
+    }
+    const selectTarget = options.select ?? get().selection;
+    const nextDoc: SceneDoc = {
+      ...doc,
+      elements: shapes.elements,
+      order: shapes.order,
+      updatedAt: options.touch === false ? doc.updatedAt : new Date().toISOString(),
+    };
+    const editingId = get().editingId;
+    set({
+      doc: nextDoc,
+      history,
+      lastHistoryKey,
+      revision: get().revision + 1,
+      saveStatus: get().storageAvailable ? 'dirty' : 'unavailable',
+      selection: pruneSelection(selectTarget, shapes.elements),
+      editingId:
+        editingId && shapes.elements[editingId] && !shapes.elements[editingId]?.hidden
+          ? editingId
+          : null,
+    });
+  };
+
+  const commit = (shapes: SceneShapes, options: ApplyOptions = {}) => {
+    applyShapes(shapes, { ...options, history: options.history !== false });
+  };
+
+  const withBindings = (shapes: SceneShapes): SceneShapes => {
+    const doc = get().doc;
+    if (!doc) return shapes;
+    const temp: SceneDoc = { ...doc, elements: shapes.elements, order: shapes.order };
+    const synced = syncBindings(temp);
+    return { elements: synced, order: shapes.order };
+  };
+
+  const doFlush = async (): Promise<boolean> => {
+    const { doc, revision, savedRevision, storageAvailable } = get();
+    if (!doc) return true;
+    if (revision <= savedRevision) return true;
+    if (!storageAvailable) {
+      set({ saveStatus: 'unavailable' });
+      return false;
+    }
+    const snapshot = doc;
+    const rev = revision;
+    if (
+      get().saveStatus === 'dirty' ||
+      get().saveStatus === 'error' ||
+      get().saveStatus === 'idle'
+    ) {
+      set({ saveStatus: 'saving' });
+    }
+    try {
+      await saveScene(snapshot);
+    } catch (error) {
+      const storageError =
+        error instanceof StorageError ? error : new StorageError('unknown', t('store.saveFailed'));
+      set({ saveStatus: 'error', saveError: storageError.message });
+      if (storageError.code === 'unavailable') {
+        set({ storageAvailable: false, storageError: storageError.message });
+      }
+      return false;
+    }
+    const current = get();
+    if (current.doc?.id === snapshot.id) {
+      const meta = sceneMetaOf({ ...snapshot, updatedAt: new Date().toISOString() });
+      set({
+        savedRevision: rev,
+        saveStatus: current.revision > rev ? 'dirty' : 'saved',
+        lastSavedAt: new Date().toISOString(),
+        saveError: null,
+        scenes: upsertMeta(current.scenes, meta),
+      });
+    }
+    return true;
+  };
+
+  const loadDoc = async (doc: SceneDoc) => {
+    const themed = remapInk(doc, get().theme);
+    set({
+      doc: themed,
+      selection: [],
+      editingId: null,
+      hoveredId: null,
+      tool: 'select',
+      history: emptyHistory(get().historyDepth),
+      lastHistoryKey: null,
+      revision: 0,
+      savedRevision: 0,
+      saveStatus: 'saved',
+      lastSavedAt: doc.updatedAt,
+      saveError: null,
+    });
+    try {
+      await setMeta('lastSceneId', doc.id);
+    } catch {
+      /* Remembering the last board is best effort. */
+    }
+  };
+
+  return {
+    doc: null,
+    scenes: [],
+    loading: true,
+    loadingError: null,
+    storageAvailable: true,
+    storageError: null,
+    saveStatus: 'idle',
+    lastSavedAt: null,
+    saveError: null,
+    revision: 0,
+    savedRevision: 0,
+    history: emptyHistory(
+      readNumber(pref('history-depth'), LIMITS.historyCap, LIMITS.historyMin, LIMITS.historyMax),
+    ),
+    lastHistoryKey: null,
+    selection: [],
+    hoveredId: null,
+    editingId: null,
+    tool: 'select',
+    theme: initialTheme(),
+    lang: initialLang(),
+    hasKeyboard: initialKeyboard(),
+    uiScale: initialUiScale(),
+    textSize: readNumber(pref('text-size'), 20, 6, 200),
+    paletteOpen: false,
+    sidebar: null,
+    inspectorOpen: true,
+    reducedMotion: readFlag(pref('reduced-motion'), false),
+    toggleMotion: () => {
+      const reducedMotion = !get().reducedMotion;
+      writeFlag(pref('reduced-motion'), reducedMotion);
+      set({ reducedMotion });
+    },
+    reorderLayer: (id, target, above) => {
+      const shapes = shapesNow();
+      if (!shapes) return;
+      const next = reorderLayer(shapes, id, target, above);
+      if (next === shapes) return;
+      commit(next);
+      get().announce(t('layers.moved'));
+    },
+    revealLayers: () => {
+      const shapes = shapesNow();
+      if (!shapes) return;
+      const elements = { ...shapes.elements };
+      let changed = false;
+      for (const el of Object.values(elements)) {
+        if (el.hidden) {
+          elements[el.id] = { ...el, hidden: false };
+          changed = true;
+        }
+      }
+      if (changed) commit({ ...shapes, elements });
+    },
+    focusMode: false,
+    toggleFocus: () => set({ focusMode: !get().focusMode, sidebar: null }),
+    penColor: null,
+    penWidth: 2,
+    penFill: false,
+    alignSelection: (mode) => {
+      const shapes = shapesNow();
+      if (!shapes) return;
+      const next = alignElements(shapes, get().selection, mode);
+      if (next !== shapes) commit(withBindings(next));
+    },
+    zoomToSelection: (behavior) => {
+      const { doc, selection } = get();
+      if (!doc || !selection.length) return;
+      const bounds = boundsOfElements(
+        selection.map((id) => doc.elements[id]).filter(Boolean) as Element[],
+      );
+      if (bounds) fitBounds(bounds, 2, behavior);
+    },
+    dialog: null,
+    formulaAnchor: null,
+    formulaEditingId: null,
+    pendingImportFile: null,
+    confirm: null,
+    toasts: [],
+    announcement: { text: '', nonce: 0 },
+    canvasSize: { w: 0, h: 0 },
+    clipboard: [],
+    clipboardAt: 0,
+    exportScale: initialExportScale(),
+    penOnly: readFlag(pref('pen-only'), false),
+    palmRejection: readFlag(pref('palm-rejection'), true),
+    penDetected: readFlag(pref('pen-detected'), false),
+    snapOnHold: readFlag(pref('snap-on-hold'), true),
+    snapOnRelease: readFlag(pref('snap-on-release'), true),
+    historyDepth: readNumber(
+      pref('history-depth'),
+      LIMITS.historyCap,
+      LIMITS.historyMin,
+      LIMITS.historyMax,
+    ),
+    inspectorWidth: readNumber(pref('inspector-width'), 300, 240, 560),
+    railMode: initialRailMode(),
+    pyramidFocusRow: null,
+    syncHost: null,
+
+    boot: async () => {
+      if (bootStarted) return bootStarted;
+      bootStarted = (async () => {
+        const theme = initialTheme();
+        applyTheme(theme);
+        const lang = initialLang();
+        setActiveLang(lang);
+        set({ theme, lang });
+        try {
+          let metas = await listScenes();
+          let doc: SceneDoc | null = null;
+          const lastId = await getMeta<string>('lastSceneId');
+          if (lastId) doc = await getScene(lastId);
+          if (!doc && metas[0]) doc = await getScene(metas[0].id);
+          if (!doc) {
+            const bootstrapped = await getMeta<boolean>('bootstrapped');
+            if (!bootstrapped) {
+              const sample = createSampleScene(initialTheme(), initialLang());
+              await saveScene(sample);
+              await setMeta('bootstrapped', true);
+              metas = await listScenes();
+              doc = sample;
+              newSample = sample;
+            }
+          }
+          set({
+            scenes: metas,
+            loading: false,
+            storageAvailable: true,
+            storageError: null,
+            saveStatus: doc ? 'saved' : 'idle',
+            lastSavedAt: doc?.updatedAt ?? null,
+          });
+          if (doc) {
+            await loadDoc(doc);
+          } else {
+            set({ doc: null });
+          }
+        } catch (error) {
+          const message =
+            error instanceof StorageError ? error.message : t('store.storageOpenedFailed');
+          const sample = createSampleScene(initialTheme(), initialLang());
+          newSample = sample;
+          set({
+            doc: sample,
+            scenes: [sceneMetaOf(sample)],
+            loading: false,
+            storageAvailable: false,
+            storageError: message,
+            saveStatus: 'unavailable',
+            saveError: message,
+            savedRevision: 0,
+            revision: 0,
+          });
+        }
+      })();
+      return bootStarted;
+    },
+
+    flushSave: async () => {
+      if (saveInFlight) {
+        const ok = await saveInFlight;
+        if (ok && get().revision > get().savedRevision) return get().flushSave();
+        return ok;
+      }
+      const task = doFlush();
+      saveInFlight = task;
+      try {
+        return await task;
+      } finally {
+        if (saveInFlight === task) saveInFlight = null;
+      }
+    },
+
+    saveNow: async () => {
+      const ok = await get().flushSave();
+      if (ok) {
+        get().toast(t('store.saved'), 'success');
+      } else {
+        get().toast(get().saveError ?? t('store.saveFailed'), 'error');
+      }
+    },
+
+    reopenStorage: async () => {
+      const doc = get().doc;
+      try {
+        const metas = await listScenes();
+        set({ storageAvailable: true, storageError: null, scenes: metas });
+        if (doc) {
+          const saved = await getScene(doc.id);
+          if (!saved) {
+            await saveScene(doc);
+            set({ scenes: await listScenes() });
+          }
+        }
+        set({ saveStatus: doc ? 'saved' : 'idle', revision: 0, savedRevision: 0 });
+        get().toast(t('store.storageBack'), 'success');
+      } catch (error) {
+        const message =
+          error instanceof StorageError ? error.message : t('store.storageStillUnavailable');
+        set({ storageAvailable: false, storageError: message });
+        get().toast(message, 'error');
+      }
+    },
+
+    setCanvasSize: (w, h) => {
+      const previous = get().canvasSize;
+      set({ canvasSize: { w, h } });
+      if (newSample && w > 0 && h > 0) {
+        const fresh = get().doc === newSample;
+        newSample = null;
+        if (fresh) get().fitToContent();
+      } else if (previous.w > 0 && previous.h > 0 && w > 0 && h > 0) {
+        const vp = get().doc?.appState.viewport;
+        if (vp)
+          get().setViewport({
+            ...vp,
+            x: vp.x + (w - previous.w) / 2,
+            y: vp.y + (h - previous.h) / 2,
+          });
+      }
+    },
+
+    setTheme: (theme) => {
+      applyTheme(theme);
+      const doc = get().doc;
+      const remapped = doc ? remapInk(doc, theme) : doc;
+      const changed = remapped !== doc;
+      set({
+        theme,
+        doc: remapped,
+        revision: changed ? get().revision + 1 : get().revision,
+        saveStatus: changed && get().storageAvailable ? 'dirty' : get().saveStatus,
+      });
+      // Boards that are not open keep their baked colours; fix them in the background so
+      // switching theme never leaves a washed-out board behind.
+      void remapInkOnAllBoards(theme, doc?.id ?? null);
+    },
+
+    toggleTheme: () => {
+      const next = get().theme === 'dark' ? 'light' : 'dark';
+      get().setTheme(next);
+    },
+
+    setLang: (lang) => {
+      setActiveLang(lang);
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(LANG_KEY, lang);
+        } catch {
+          /* Persisting the language preference is best effort. */
+        }
+      }
+      set({ lang });
+    },
+
+    toggleLang: () => {
+      get().setLang(get().lang === 'en' ? 'tr' : 'en');
+    },
+
+    setTool: (tool) => {
+      set({ tool, selection: [], editingId: null, hoveredId: null });
+    },
+
+    setHovered: (id) => set({ hoveredId: id }),
+
+    select: (ids, additive = false) => {
+      const doc = get().doc;
+      if (!doc) return;
+      const valid = pruneSelection(ids, doc.elements);
+      if (additive) {
+        const merged = Array.from(new Set([...get().selection, ...valid]));
+        set({ selection: merged });
+      } else {
+        set({ selection: valid });
+      }
+    },
+
+    selectAll: () => {
+      const doc = get().doc;
+      if (!doc) return;
+      const selection = pruneSelection(doc.order, doc.elements);
+      set({ selection });
+      get().announce(t('store.selectionCount', { count: selection.length.toLocaleString() }));
+    },
+
+    clearSelection: () => set({ selection: [], editingId: null }),
+
+    toggleSelected: (id) => {
+      if (get().doc?.elements[id]?.hidden) return;
+      const current = get().selection;
+      set({
+        selection: current.includes(id) ? current.filter((x) => x !== id) : [...current, id],
+      });
+    },
+
+    setEditing: (id) => {
+      if (id) {
+        const el = get().doc?.elements[id];
+        if (!el || el.hidden || el.locked || el.type === 'freehand' || el.type === 'image') return;
+        if (el.type === 'pyramid') {
+          set({ inspectorOpen: true, pyramidFocusRow: 0 });
+          return;
+        }
+        if (el.type === 'formula') {
+          get().openFormulaDialog({ x: el.x, y: el.y }, el.id);
+          return;
+        }
+      }
+      set({ editingId: id });
+    },
+
+    focusPyramidRow: (row) => set({ pyramidFocusRow: row }),
+
+    beginHistory: () => {
+      const shapes = shapesNow();
+      if (!shapes) return;
+      set({ history: withSnapshot(get().history, shapes), lastHistoryKey: null });
+    },
+
+    applyShapes,
+
+    addElementsCommit: (els, options) => {
+      if (els.length === 0) return;
+      const shapes = shapesNow();
+      if (!shapes) return;
+      const added = addElements(shapes, els);
+      if (added.order.length === shapes.order.length && added.elements === shapes.elements) return;
+      const bound = withBindings(added);
+      commit(bound, {
+        rememberView: options?.rememberView,
+        select: options?.select
+          ? els.map((el) => el.id).filter((id) => bound.elements[id])
+          : undefined,
+      });
+      if (shapes.order.length < LIMITS.warnElements && bound.order.length >= LIMITS.warnElements) {
+        get().toast(
+          t('store.largeBoard', { count: bound.order.length.toLocaleString() }),
+          'warning',
+        );
+      }
+      const diff = bound.order.length - shapes.order.length;
+      get().announce(
+        diff > 1
+          ? t('store.addedMany', { count: diff })
+          : t('store.addedOne', { type: t(`type.${els[0]?.type ?? 'element'}` as MessageKey) }),
+      );
+    },
+
+    updateElement: (id, updater) => {
+      const shapes = shapesNow();
+      if (!shapes) return;
+      const next = patchElement(shapes, id, updater);
+      if (next === shapes) return;
+      commit(next);
+    },
+
+    updateSelectedStyle: (patch) => {
+      const shapes = shapesNow();
+      const selection = get().selection;
+      if (!shapes || selection.length === 0) return;
+      const next = patchElements(shapes, selection, patch);
+      if (next === shapes) return;
+      applyShapes(next, { history: true, historyKey: 'style' });
+    },
+
+    updateSelectedFontSize: (size) => {
+      const shapes = shapesNow();
+      const selection = get().selection;
+      if (!shapes || selection.length === 0) return;
+      const fontSize = clamp(Math.round(size), 6, 200);
+      let changed = false;
+      let next = shapes;
+      for (const id of selection) {
+        const el = next.elements[id];
+        if (!el) continue;
+        if (el.type === 'text') {
+          // The box has to follow the glyphs, otherwise the selection frame no longer
+          // matches the ink after a size change.
+          next = replaceElement(next, {
+            ...el,
+            fontSize,
+            w: Math.max(40, estimateTextWidth(el.text, fontSize)),
+            h: Math.max(estimateTextHeight(el.text, fontSize), fontSize),
+          });
+          changed = true;
+        } else if (isShape(el)) {
+          if (el.label) {
+            next = replaceElement(next, { ...el, label: { ...el.label, fontSize } });
+            changed = true;
+          }
+        } else if (el.type === 'arrow' || el.type === 'line') {
+          if (el.label) {
+            next = replaceElement(next, { ...el, label: { ...el.label, fontSize } });
+            changed = true;
+          }
+        }
+      }
+      if (changed) applyShapes(next, { history: true, historyKey: 'font' });
+    },
+
+    updateSelectedFontFamily: (family) => {
+      const shapes = shapesNow();
+      const selection = get().selection;
+      if (!shapes || selection.length === 0) return;
+      let changed = false;
+      let next = shapes;
+      for (const id of selection) {
+        const el = next.elements[id];
+        if (!el) continue;
+        if (el.type === 'text') {
+          if (el.fontFamily === family) continue;
+          next = replaceElement(next, { ...el, fontFamily: family });
+          changed = true;
+        } else if (isShape(el)) {
+          if (!el.label || (el.label.fontFamily ?? 'sans') === family) continue;
+          next = replaceElement(next, {
+            ...el,
+            label: { ...el.label, fontFamily: family },
+          });
+          changed = true;
+        }
+      }
+      if (changed) applyShapes(next, { history: true, historyKey: 'fontFamily' });
+    },
+
+    updateSelectedAlign: (align) => {
+      const shapes = shapesNow();
+      const selection = get().selection;
+      if (!shapes || selection.length === 0) return;
+      let changed = false;
+      let next = shapes;
+      for (const id of selection) {
+        const el = next.elements[id];
+        if (!el) continue;
+        if (el.type === 'text') {
+          next = replaceElement(next, { ...el, align });
+          changed = true;
+        } else if (isShape(el)) {
+          if (el.label) {
+            next = replaceElement(next, { ...el, label: { ...el.label, align } });
+            changed = true;
+          }
+        }
+      }
+      if (changed) applyShapes(next, { history: true, historyKey: 'align' });
+    },
+
+    updateSelectedArrowhead: (head) => {
+      const shapes = shapesNow();
+      const selection = get().selection;
+      if (!shapes || selection.length === 0) return;
+      let changed = false;
+      let next = shapes;
+      for (const id of selection) {
+        const el = next.elements[id];
+        if (el && (el.type === 'arrow' || el.type === 'line')) {
+          next = replaceElement(next, { ...el, arrowhead: el.type === 'line' ? 'none' : head });
+          changed = true;
+        }
+      }
+      if (changed) applyShapes(next, { history: true, historyKey: 'arrowhead' });
+    },
+
+    setSelectionAngle: (degrees) => {
+      const shapes = shapesNow();
+      const selection = get().selection;
+      if (!shapes || selection.length === 0) return;
+      const radians = (degrees * Math.PI) / 180;
+      const target = normalizeAngle(radians);
+      const single = selection.length === 1 ? shapes.elements[selection[0]!] : null;
+      let next: SceneShapes;
+      if (single) {
+        if (single.locked) return;
+        next = replaceElement(shapes, { ...single, angle: target });
+      } else {
+        const center = selectionCenter(shapes, selection);
+        if (!center) return;
+        next = rotateElements(shapes, selection, center, target - rotationOf(shapes, selection));
+      }
+      const doc = get().doc;
+      if (!doc) return;
+      const synced = syncBindings({ ...doc, elements: next.elements, order: next.order });
+      applyShapes({ elements: synced, order: next.order }, { history: true, historyKey: 'rotate' });
+    },
+
+    updateLabel: (id, text) => {
+      const shapes = shapesNow();
+      if (!shapes) return;
+      let next = updateShapeLabel(shapes, id, text);
+      const el = next.elements[id];
+      if (el?.type === 'text') {
+        next = replaceElement(next, {
+          ...el,
+          w: Math.max(40, estimateTextWidth(el.text, el.fontSize)),
+          h: Math.max(estimateTextHeight(el.text, el.fontSize), el.fontSize),
+        });
+      }
+      applyShapes(next, { history: true, historyKey: `label:${id}`, touch: true });
+    },
+
+    updatePyramidRows: (id, rows) => {
+      const shapes = shapesNow();
+      const el = shapes?.elements[id];
+      if (!shapes || !el || el.type !== 'pyramid') return;
+      const next = rows.slice(0, 8).map((row) => row.slice(0, 80));
+      if (next.length < 2) return;
+      commit(replaceElement(shapes, { ...el, rows: next }));
+    },
+
+    deleteSelection: () => {
+      const shapes = shapesNow();
+      const selection = get().selection;
+      if (!shapes || selection.length === 0) return;
+      const removable = selection.filter((id) => !shapes.elements[id]?.locked);
+      if (!removable.length) {
+        get().announce(t('store.locked'));
+        return;
+      }
+      const next = withBindings(deleteElements(shapes, removable));
+      commit(next, { select: [] });
+      get().announce(t('store.deleted', { count: removable.length }));
+      set({ editingId: null });
+    },
+
+    duplicateSelection: () => {
+      const shapes = shapesNow();
+      const selection = get().selection;
+      if (!shapes || selection.length === 0) return;
+      const { shapes: duped, newIds } = duplicateElements(shapes, selection);
+      if (newIds.length === 0) {
+        get().toast(
+          t('store.elementLimit', { max: LIMITS.maxElements.toLocaleString() }),
+          'warning',
+        );
+        return;
+      }
+      commit(duped, { select: newIds });
+      get().announce(t('store.duplicated', { count: newIds.length }));
+    },
+
+    copySelection: () => {
+      const shapes = shapesNow();
+      const selection = get().selection;
+      if (!shapes || selection.length === 0) return;
+      const idSet = new Set(selection);
+      const copies: Element[] = [];
+      for (const id of selection) {
+        const el = shapes.elements[id];
+        if (!el) continue;
+        const copy = structuredClone(el);
+        if (copy.type === 'arrow' || copy.type === 'line') {
+          if (copy.startBinding && !idSet.has(copy.startBinding.elementId))
+            copy.startBinding = undefined;
+          if (copy.endBinding && !idSet.has(copy.endBinding.elementId)) copy.endBinding = undefined;
+        }
+        copies.push(copy);
+      }
+      set({ clipboard: copies, clipboardAt: Date.now() });
+      get().toast(t('store.copied', { count: copies.length }), 'info');
+    },
+
+    paste: () => {
+      const shapes = shapesNow();
+      const clipboard = get().clipboard;
+      if (!shapes || clipboard.length === 0) return;
+      const sub: SceneShapes = {
+        elements: Object.fromEntries(clipboard.map((el) => [el.id, el])),
+        order: clipboard.map((el) => el.id),
+      };
+      const { shapes: duped, newIds } = duplicateElements(sub, sub.order, 24);
+      if (newIds.length === 0) return;
+      const merged = addElements(shapes, newIds.map((id) => duped.elements[id]!).filter(Boolean));
+      const bound = withBindings(merged);
+      commit(bound, { select: newIds });
+      get().announce(t('store.pasted', { count: newIds.length }));
+    },
+
+    copySelectionImage: async (options) => {
+      const doc = get().doc;
+      const selection = get().selection;
+      if (!doc || selection.length === 0) return false;
+      const subset = selectionDoc(doc, selection);
+      if (!subset) return false;
+      try {
+        const result = await copySceneToClipboard(subset, {
+          background: options?.background ?? null,
+          scale: get().exportScale,
+        });
+        if (result === 'copied') {
+          if (!options?.silent) get().toast(t('store.selectionCopied'), 'success');
+          return true;
+        }
+        if (!options?.silent) get().toast(t('export.clipboardBlocked'), 'warning');
+        return false;
+      } catch {
+        get().toast(t('export.copyFailed'), 'error');
+        return false;
+      }
+    },
+
+    exportSelection: async (format) => {
+      const doc = get().doc;
+      const selection = get().selection;
+      if (!doc || selection.length === 0) return false;
+      const subset = selectionDoc(doc, selection);
+      if (!subset) return false;
+      // A file lands in Illustrator, Inkscape or a slide, all of which default to a white
+      // artboard — the dark-theme near-white ink would read as washed out there.
+      const rendered = inkForDocument(subset);
+      try {
+        if (format === 'svg') {
+          const svg = sceneToSvg(rendered, { background: null, title: doc.name });
+          downloadBlob(
+            new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }),
+            selectionFileName(doc, 'svg'),
+          );
+        } else {
+          const blob = await sceneToPngBlob(rendered, {
+            background: null,
+            scale: get().exportScale,
+          });
+          downloadBlob(blob, selectionFileName(doc, 'png'));
+        }
+        get().toast(t('store.selectionExported', { format: format.toUpperCase() }), 'success');
+        return true;
+      } catch {
+        get().toast(t('export.failed'), 'error');
+        return false;
+      }
+    },
+
+    transferSelectionToBoard: async (boardId) => {
+      const doc = get().doc;
+      const selection = get().selection;
+      if (!doc || selection.length === 0) return false;
+      if (boardId === doc.id) return false;
+      const ok = await get().flushSave();
+      if (!ok) {
+        get().toast(get().saveError ?? t('store.saveBeforeSwitch'), 'error');
+        return false;
+      }
+      try {
+        const target = await getScene(boardId);
+        if (!target) {
+          get().toast(t('store.boardMissing'), 'error');
+          return false;
+        }
+        const source: SceneShapes = { elements: doc.elements, order: doc.order };
+        const picked = selection.filter((id) => Boolean(source.elements[id]));
+        if (picked.length === 0) return false;
+        const { shapes: copied } = duplicateElements(
+          {
+            elements: Object.fromEntries(picked.map((id) => [id, source.elements[id]!])),
+            order: picked,
+          },
+          picked,
+          0,
+        );
+
+        // Centre the block on the target board's existing content so it lands in view.
+        const incoming = picked
+          .map((id) => copied.elements[id])
+          .filter((el): el is Element => Boolean(el));
+        let dx = 0;
+        let dy = 0;
+        if (target.order.length > 0 && incoming.length > 0) {
+          const targetElements = target.order
+            .map((id) => target.elements[id])
+            .filter((el): el is Element => Boolean(el));
+          const targetBounds = boundsOfElements(targetElements);
+          const incomingBounds = boundsOfElements(incoming);
+          if (targetBounds && incomingBounds) {
+            dx = targetBounds.x + targetBounds.w / 2 - (incomingBounds.x + incomingBounds.w / 2);
+            dy = targetBounds.y + targetBounds.h / 2 - (incomingBounds.y + incomingBounds.h / 2);
+          }
+        }
+
+        const nextElements: Record<string, Element> = { ...target.elements };
+        const nextOrder = [...target.order];
+        for (const el of incoming) {
+          const placed = { ...el, x: el.x + dx, y: el.y + dy };
+          nextElements[placed.id] = placed;
+          nextOrder.push(placed.id);
+        }
+        const nextTarget: SceneDoc = {
+          ...target,
+          elements: nextElements,
+          order: nextOrder,
+          updatedAt: new Date().toISOString(),
+        };
+        await saveScene(nextTarget, { backup: false });
+        const metas = await listScenes();
+        set({ scenes: metas });
+        get().toast(
+          t('store.transferred', { count: incoming.length, board: target.name }),
+          'success',
+        );
+        return true;
+      } catch (error) {
+        const message = error instanceof StorageError ? error.message : t('store.openFailed');
+        get().toast(message, 'error');
+        return false;
+      }
+    },
+
+    nudge: (dx, dy) => {
+      const shapes = shapesNow();
+      const selection = get().selection;
+      if (!shapes || selection.length === 0) return;
+      const next = withBindings(moveElements(shapes, selection, dx, dy));
+      applyShapes(next, { history: true, historyKey: 'nudge' });
+    },
+
+    arrangeSelection: (kind) => {
+      const shapes = shapesNow();
+      const selection = get().selection;
+      if (!shapes || selection.length === 0) return;
+      const map = {
+        front: bringToFront,
+        back: sendToBack,
+        forward: bringForward,
+        backward: sendBackward,
+      };
+      const next = map[kind](shapes, selection);
+      commit(next);
+      get().announce(t('store.moved', { where: t(`store.where.${kind}` as MessageKey) }));
+    },
+
+    toggleLockSelected: () => {
+      const shapes = shapesNow();
+      const selection = get().selection;
+      if (!shapes || selection.length === 0) return;
+      const primary = primaryElement(shapes, selection);
+      if (!primary) return;
+      const lock = !primary.locked;
+      let next = shapes;
+      for (const id of selection)
+        if (next.elements[id]?.locked !== lock) next = toggleLock(next, id);
+      commit(next);
+      get().announce(lock ? t('store.locked') : t('store.unlocked'));
+    },
+
+    toggleLock: (id) => {
+      const shapes = shapesNow();
+      if (!shapes || !shapes.elements[id]) return;
+      commit(toggleLock(shapes, id));
+      get().announce(t(shapes.elements[id].locked ? 'store.unlocked' : 'store.locked'));
+    },
+
+    undo: () => {
+      const shapes = shapesNow();
+      if (!shapes) return;
+      const result = undoHistory(get().history, shapes, get().doc?.appState.viewport);
+      if (!result) {
+        get().announce(t('store.nothingUndo'));
+        return;
+      }
+      const doc = get().doc!;
+      set({
+        doc: {
+          ...doc,
+          appState: result.shapes.viewport
+            ? { ...doc.appState, viewport: result.shapes.viewport }
+            : doc.appState,
+          elements: result.shapes.elements,
+          order: result.shapes.order,
+          updatedAt: new Date().toISOString(),
+        },
+        history: result.history,
+        lastHistoryKey: null,
+        revision: get().revision + 1,
+        saveStatus: get().storageAvailable ? 'dirty' : 'unavailable',
+        selection: pruneSelection(get().selection, result.shapes.elements),
+        editingId: null,
+      });
+      get().announce(t('store.undone'));
+    },
+
+    redo: () => {
+      const shapes = shapesNow();
+      if (!shapes) return;
+      const result = redoHistory(get().history, shapes, get().doc?.appState.viewport);
+      if (!result) {
+        get().announce(t('store.nothingRedo'));
+        return;
+      }
+      const doc = get().doc!;
+      set({
+        doc: {
+          ...doc,
+          appState: result.shapes.viewport
+            ? { ...doc.appState, viewport: result.shapes.viewport }
+            : doc.appState,
+          elements: result.shapes.elements,
+          order: result.shapes.order,
+          updatedAt: new Date().toISOString(),
+        },
+        history: result.history,
+        lastHistoryKey: null,
+        revision: get().revision + 1,
+        saveStatus: get().storageAvailable ? 'dirty' : 'unavailable',
+        selection: pruneSelection(get().selection, result.shapes.elements),
+        editingId: null,
+      });
+      get().announce(t('store.redone'));
+    },
+
+    setViewport: (viewport) => {
+      const doc = get().doc;
+      if (!doc) return;
+      const next: Viewport = {
+        x: viewport.x,
+        y: viewport.y,
+        zoom: clamp(viewport.zoom, LIMITS.minZoom, LIMITS.maxZoom),
+      };
+      if (
+        Math.abs(next.x - doc.appState.viewport.x) < 0.01 &&
+        Math.abs(next.y - doc.appState.viewport.y) < 0.01 &&
+        Math.abs(next.zoom - doc.appState.viewport.zoom) < 0.0001
+      ) {
+        return;
+      }
+      set({
+        doc: { ...doc, appState: { ...doc.appState, viewport: next } },
+      });
+      scheduleViewportSave();
+    },
+
+    saveViewportQuietly: async () => {
+      const { doc, revision, savedRevision, storageAvailable } = get();
+      if (!doc || !storageAvailable || revision > savedRevision) return;
+      try {
+        await saveScene(doc, { backup: false });
+      } catch {
+        /* Viewport persistence is best effort; content saves surface their own errors. */
+      }
+    },
+
+    panBy: (dx, dy) => {
+      const doc = get().doc;
+      if (!doc) return;
+      const vp = doc.appState.viewport;
+      get().setViewport({ ...vp, x: vp.x + dx, y: vp.y + dy });
+    },
+
+    zoomAt: (factor, sx, sy) => {
+      const doc = get().doc;
+      if (!doc) return;
+      const vp = doc.appState.viewport;
+      get().setViewport(zoomAtPoint(vp, sx, sy, vp.zoom * factor));
+    },
+
+    zoomIn: () => {
+      const { canvasSize } = get();
+      get().zoomAt(1.2, canvasSize.w / 2, canvasSize.h / 2);
+    },
+
+    zoomOut: () => {
+      const { canvasSize } = get();
+      get().zoomAt(1 / 1.2, canvasSize.w / 2, canvasSize.h / 2);
+    },
+
+    fitToContent: (behavior) => {
+      const doc = get().doc;
+      const { canvasSize } = get();
+      if (!doc || canvasSize.w === 0) return;
+      const els = doc.order
+        .map((id) => doc.elements[id])
+        .filter((el) => el && !el.hidden) as Element[];
+      const bounds = boundsOfElements(els);
+      fitBounds(bounds, 1.5, behavior);
+    },
+
+    actualSize: () => {
+      const doc = get().doc;
+      const { canvasSize } = get();
+      if (!doc) return;
+      const vp = doc.appState.viewport;
+      const wx = (canvasSize.w / 2 - vp.x) / vp.zoom;
+      const wy = (canvasSize.h / 2 - vp.y) / vp.zoom;
+      get().setViewport({ x: canvasSize.w / 2 - wx, y: canvasSize.h / 2 - wy, zoom: 1 });
+    },
+
+    toggleGrid: () => {
+      const doc = get().doc;
+      if (!doc) return;
+      set({
+        doc: { ...doc, appState: { ...doc.appState, grid: !doc.appState.grid } },
+        revision: get().revision + 1,
+        saveStatus: get().storageAvailable ? 'dirty' : 'unavailable',
+      });
+    },
+
+    setInspectorWidth: (width) => {
+      const capped = clamp(Math.round(width), 240, 560);
+      writeNumber(pref('inspector-width'), capped);
+      set({ inspectorWidth: capped });
+    },
+
+    setRailMode: (mode) => {
+      writeStr(pref('rail-mode'), mode);
+      set({ railMode: mode });
+    },
+
+    setPenOnly: (value) => {
+      writeFlag(pref('pen-only'), value);
+      set({ penOnly: value });
+    },
+
+    setPalmRejection: (value) => {
+      writeFlag(pref('palm-rejection'), value);
+      set({ palmRejection: value });
+    },
+
+    notePenDetected: () => {
+      if (get().penDetected) return;
+      writeFlag(pref('pen-detected'), true);
+      set({ penDetected: true });
+    },
+
+    setSnapOnHold: (value) => {
+      writeFlag(pref('snap-on-hold'), value);
+      set({ snapOnHold: value });
+    },
+
+    setSnapOnRelease: (value) => {
+      writeFlag(pref('snap-on-release'), value);
+      set({ snapOnRelease: value });
+    },
+
+    setHistoryDepth: (depth) => {
+      const capped = clamp(Math.round(depth), LIMITS.historyMin, LIMITS.historyMax);
+      writeNumber(pref('history-depth'), capped);
+      const history = get().history;
+      const past =
+        history.past.length > capped
+          ? history.past.slice(history.past.length - capped)
+          : history.past;
+      const future = history.future.slice(0, capped);
+      set({
+        historyDepth: capped,
+        history: { past, future, cap: capped },
+      });
+    },
+
+    startSyncHost: async () => {
+      if (!isDesktopShell()) {
+        get().toast(t('sync.needsApp'), 'warning');
+        return;
+      }
+      try {
+        await get().flushSave();
+        const payload = JSON.stringify(await buildSyncBundle());
+        const info = await hostSyncStart(payload);
+        set({ syncHost: info });
+        get().toast(t('sync.hostingToast', { code: info.code }), 'success');
+      } catch {
+        get().toast(t('sync.error.generic'), 'error');
+      }
+    },
+
+    stopSyncHost: async () => {
+      try {
+        await hostSyncStop();
+      } catch {
+        /* Stopping is best effort. */
+      }
+      set({ syncHost: null });
+      get().toast(t('sync.stoppedToast'), 'info');
+    },
+
+    refreshAfterSync: async () => {
+      if (!get().storageAvailable) return;
+      const metas = await listScenes();
+      set({ scenes: metas });
+      const current = get().doc;
+      if (!current) return;
+      const meta = metas.find((entry) => entry.id === current.id);
+      if (!meta) {
+        const next = metas[0];
+        if (next) {
+          const doc = await getScene(next.id);
+          if (doc) await loadDoc(doc);
+        } else {
+          set({ doc: null, selection: [], revision: 0, savedRevision: 0 });
+        }
+        return;
+      }
+      if (meta.updatedAt === current.updatedAt) return;
+      if (get().revision > get().savedRevision) return;
+      const doc = await getScene(current.id);
+      if (doc) await loadDoc(doc);
+    },
+
+    toggleSnap: () => {
+      const doc = get().doc;
+      if (!doc) return;
+      set({
+        doc: { ...doc, appState: { ...doc.appState, snap: !doc.appState.snap } },
+        revision: get().revision + 1,
+        saveStatus: get().storageAvailable ? 'dirty' : 'unavailable',
+      });
+    },
+
+    createBoard: async (name) => {
+      const ok = await get().flushSave();
+      if (!ok) {
+        get().toast(get().saveError ?? t('store.saveBeforeCreate'), 'error');
+        return;
+      }
+      const proposed = uniqueName(
+        get().scenes.map((s) => s.name),
+        name ?? 'Untitled board',
+      );
+      const doc = createScene(proposed);
+      try {
+        await saveScene(doc);
+        const metas = await listScenes();
+        set({ scenes: metas, sidebar: null });
+        await loadDoc(doc);
+        get().toast(t('store.created', { name: doc.name }), 'success');
+        get().announce(t('store.boardCreated', { name: doc.name }));
+      } catch (error) {
+        const message = error instanceof StorageError ? error.message : t('store.createFailed');
+        if (!get().storageAvailable) {
+          set({
+            doc,
+            scenes: upsertMeta(get().scenes, sceneMetaOf(doc)),
+            revision: 0,
+            savedRevision: 0,
+          });
+          get().toast(t('store.createdMemory'), 'warning');
+        } else {
+          get().toast(message, 'error');
+        }
+      }
+    },
+
+    switchBoard: async (id) => {
+      if (get().doc?.id === id) {
+        set({ sidebar: null });
+        return true;
+      }
+      if (!get().storageAvailable) {
+        get().toast(t('store.switchUnavailable'), 'error');
+        return false;
+      }
+      const ok = await get().flushSave();
+      if (!ok) {
+        get().toast(get().saveError ?? t('store.saveBeforeSwitch'), 'error');
+        return false;
+      }
+      set({ loading: true, loadingError: null, sidebar: null });
+      try {
+        const doc = await getScene(id);
+        if (!doc) {
+          set({ loading: false, loadingError: 'That board no longer exists.' });
+          get().toast(t('store.boardMissing'), 'error');
+          return false;
+        }
+        await loadDoc(doc);
+        set({ loading: false });
+        return true;
+      } catch (error) {
+        const message = error instanceof StorageError ? error.message : t('store.openFailed');
+        set({ loading: false, loadingError: message });
+        get().toast(message, 'error');
+        return false;
+      }
+    },
+
+    renameBoard: async (id, name) => {
+      const error = validateName(name);
+      if (error) return error;
+      const cleaned = sanitizeName(name);
+      const current = get().doc;
+      if (current && current.id === id) {
+        set({
+          doc: { ...current, name: cleaned, updatedAt: new Date().toISOString() },
+          revision: get().revision + 1,
+          saveStatus: get().storageAvailable ? 'dirty' : 'unavailable',
+          scenes: upsertMeta(
+            get().scenes,
+            sceneMetaOf({ ...current, name: cleaned, updatedAt: new Date().toISOString() }),
+          ),
+        });
+      } else {
+        try {
+          const doc = await getScene(id);
+          if (!doc) return 'That board no longer exists.';
+          const updated = { ...doc, name: cleaned, updatedAt: new Date().toISOString() };
+          await saveScene(updated);
+          set({ scenes: await listScenes() });
+        } catch {
+          return t('store.renameFailed');
+        }
+      }
+      get().announce(t('store.renamed', { name: cleaned }));
+      return null;
+    },
+
+    duplicateBoard: async (id) => {
+      if (!get().storageAvailable) {
+        get().toast(t('store.storageUnavailable'), 'error');
+        return;
+      }
+      try {
+        const source = await getScene(id);
+        if (!source) {
+          get().toast(t('store.boardMissing'), 'error');
+          return;
+        }
+        const names = get().scenes.map((s) => s.name);
+        const copy: SceneDoc = {
+          ...structuredClone(source),
+          id: createId('scene'),
+          name: uniqueName(names, `${source.name} copy`),
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          isSample: false,
+        };
+        await saveScene(copy);
+        set({ scenes: await listScenes() });
+        await loadDoc(copy);
+        get().toast(t('store.duplicatedBoard', { name: copy.name }), 'success');
+      } catch (error) {
+        const message = error instanceof StorageError ? error.message : t('store.duplicateFailed');
+        get().toast(message, 'error');
+      }
+    },
+
+    deleteBoard: async (id) => {
+      const wasCurrent = get().doc?.id === id;
+      try {
+        await deleteSceneFromDb(id);
+        const metas = await listScenes();
+        set({ scenes: metas });
+        if (wasCurrent) {
+          const next = metas[0];
+          if (next) {
+            const doc = await getScene(next.id);
+            if (doc) await loadDoc(doc);
+            else set({ doc: null, selection: [], revision: 0, savedRevision: 0 });
+          } else {
+            set({
+              doc: null,
+              selection: [],
+              editingId: null,
+              history: emptyHistory(get().historyDepth),
+              revision: 0,
+              savedRevision: 0,
+              saveStatus: get().storageAvailable ? 'saved' : 'unavailable',
+              lastSavedAt: null,
+            });
+            try {
+              await setMeta('lastSceneId', null);
+            } catch {
+              /* best effort */
+            }
+          }
+        }
+        get().toast(t('store.deletedBoard'), 'success');
+        get().announce(t('store.deletedBoard'));
+      } catch (error) {
+        const message = error instanceof StorageError ? error.message : t('store.deleteFailed');
+        get().toast(message, 'error');
+      }
+    },
+
+    importScenes: async (scenes, options) => {
+      if (scenes.length === 0) return;
+      if (!get().storageAvailable) {
+        get().toast(t('store.importUnavailable'), 'error');
+        return;
+      }
+      try {
+        const names = get().scenes.map((s) => s.name);
+        let firstId: string | null = null;
+        for (const scene of scenes) {
+          const name = uniqueName(names, scene.name);
+          names.push(name);
+          const doc: SceneDoc = {
+            ...scene,
+            name,
+            isSample: false,
+            updatedAt: new Date().toISOString(),
+          };
+          await saveScene(doc, { backup: false });
+          if (!firstId) firstId = doc.id;
+        }
+        const metas = await listScenes();
+        set({ scenes: metas });
+        if (firstId) {
+          const doc = await getScene(firstId);
+          if (doc) {
+            await loadDoc(doc);
+            if (options?.fit) get().fitToContent();
+          }
+        }
+        get().toast(
+          scenes.length === 1
+            ? t('store.importedOne')
+            : t('store.importedMany', { count: scenes.length }),
+          'success',
+        );
+        get().announce(t('store.importComplete'));
+      } catch (error) {
+        const message = error instanceof StorageError ? error.message : t('store.importFailed');
+        get().toast(message, 'error');
+      }
+    },
+
+    restoreBackup: async (key) => {
+      try {
+        const backup = await getBackup(key);
+        if (!backup) {
+          get().toast(t('store.backupMissing'), 'error');
+          return;
+        }
+        const restored = remapInk(backup.doc, get().theme);
+        const shapes = { elements: restored.elements, order: restored.order };
+        commit(withBindings(shapes), { select: [] });
+        const when = new Date(backup.savedAt).toLocaleString();
+        get().toast(t('store.restored', { when }), 'success');
+        get().announce(t('store.backupRestored'));
+      } catch (error) {
+        const message = error instanceof StorageError ? error.message : t('store.restoreFailed');
+        get().toast(message, 'error');
+      }
+    },
+
+    clearUndoHistory: () => {
+      const depth = get().historyDepth;
+      set({ history: emptyHistory(depth), lastHistoryKey: null });
+      get().announce(t('store.historyCleared'));
+    },
+
+    clearSnapshots: async (scope) => {
+      const doc = get().doc;
+      try {
+        const removed = await clearBackups(scope === 'board' ? doc?.id : undefined);
+        get().toast(t('store.snapshotsCleared', { count: removed }), 'success');
+        return removed;
+      } catch (error) {
+        const message =
+          error instanceof StorageError ? error.message : t('store.snapshotClearFailed');
+        get().toast(message, 'error');
+        return 0;
+      }
+    },
+
+    deleteSampleBoards: async () => {
+      if (!get().storageAvailable) {
+        get().toast(t('store.storageUnavailable'), 'error');
+        return 0;
+      }
+      const sampleIds = get()
+        .scenes.filter((scene) => scene.isSample)
+        .map((scene) => scene.id);
+      if (sampleIds.length === 0) {
+        get().toast(t('store.noSampleBoards'), 'info');
+        return 0;
+      }
+      try {
+        for (const id of sampleIds) await deleteSceneFromDb(id);
+        const metas = await listScenes();
+        set({ scenes: metas });
+        const current = get().doc;
+        if (current && sampleIds.includes(current.id)) {
+          const next = metas[0];
+          const doc = next ? await getScene(next.id) : null;
+          if (doc) await loadDoc(doc);
+          else set({ doc: null, selection: [], revision: 0, savedRevision: 0 });
+        }
+        get().toast(t('store.samplesDeleted', { count: sampleIds.length }), 'success');
+        return sampleIds.length;
+      } catch (error) {
+        const message = error instanceof StorageError ? error.message : t('store.deleteFailed');
+        get().toast(message, 'error');
+        return 0;
+      }
+    },
+
+    openPalette: () => set({ paletteOpen: true }),
+    closePalette: () => set({ paletteOpen: false }),
+    openDialog: (dialog) => set({ dialog }),
+    closeDialog: () =>
+      set({ dialog: null, pendingImportFile: null, formulaAnchor: null, formulaEditingId: null }),
+    openFormulaDialog: (anchor, editingId) =>
+      set({ dialog: 'formula', formulaAnchor: anchor, formulaEditingId: editingId ?? null }),
+    openImportWithFile: (file) => set({ dialog: 'import', pendingImportFile: file }),
+    clearPendingImportFile: () => set({ pendingImportFile: null }),
+    setSidebar: (sidebar) =>
+      set(
+        sidebar && window.matchMedia('(max-width:900px)').matches
+          ? { sidebar, inspectorOpen: false }
+          : { sidebar },
+      ),
+    toggleInspector: () => set({ inspectorOpen: !get().inspectorOpen, sidebar: null }),
+    setUiScale: (value) => {
+      const next = Math.min(UI_SCALE_MAX, Math.max(UI_SCALE_MIN, value));
+      writeNumber(pref('ui-scale'), next);
+      set({ uiScale: next });
+    },
+
+    setTextSize: (value) => {
+      const next = Math.round(Math.min(200, Math.max(6, value)));
+      writeNumber(pref('text-size'), next);
+      set({ textSize: next });
+    },
+
+    setHasKeyboard: (value) => {
+      if (get().hasKeyboard === value) return;
+      set({ hasKeyboard: value });
+    },
+
+    requestConfirm: (request) => set({ confirm: request }),
+    closeConfirm: () => set({ confirm: null }),
+
+    toast: (message, tone = 'info') => {
+      const id = createId('toast');
+      const toasts = [...get().toasts, { id, message, tone }].slice(-3);
+      set({ toasts });
+    },
+
+    dismissToast: (id) => set({ toasts: get().toasts.filter((t) => t.id !== id) }),
+
+    announce: (text) => {
+      announcementNonce += 1;
+      set({ announcement: { text, nonce: announcementNonce } });
+    },
+  };
+});
