@@ -21,7 +21,6 @@ tmp-diag/
 screenshots/*.tmp.png
 
 # Araçlar
-.agents/
 .vscode/
 .idea/
 .DS_Store
