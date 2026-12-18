@@ -6482,3 +6482,24 @@ html[data-ui-scale='1.3'] .topbar-history,
 html[data-ui-scale='1.3'] .topbar-optional {
   display: none;
 }
+
+.third-party-licenses {
+  margin-block: 12px;
+}
+.third-party-licenses summary {
+  cursor: pointer;
+}
+.third-party-licenses select {
+  margin-block: 8px;
+  max-width: 100%;
+  color: var(--text);
+  background: var(--chrome);
+}
+.third-party-licenses pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  max-height: 14rem;
+  padding: 8px;
+  user-select: text;
+}

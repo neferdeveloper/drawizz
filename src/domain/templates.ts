@@ -982,9 +982,22 @@ function prosCons(theme: TemplateTheme): Element[] {
   return out;
 }
 
+export const STRATEGY_CANVAS_SOURCES = {
+  businessmodel: [{ name: 'Strategyzer.com', href: 'https://www.strategyzer.com/' }],
+  lean: [
+    { name: 'Ash Maurya / LEANSpark', href: 'https://leanspark.ai/leancanvas' },
+    { name: 'Strategyzer.com', href: 'https://www.strategyzer.com/' },
+  ],
+} as const;
+
 // Both canvases use a five-column grid. Columns two and four are split
 // vertically, and the two financial blocks each span half of the grid.
-function strategyCanvas(theme: TemplateTheme, title: string, blocks: [string, string][]) {
+function strategyCanvas(
+  theme: TemplateTheme,
+  title: string,
+  blocks: [string, string][],
+  source: keyof typeof STRATEGY_CANVAS_SOURCES,
+) {
   const out: Element[] = [label(0, -52, title, theme, 25)];
   const gap = 12,
     pitch = 220,
@@ -1005,35 +1018,50 @@ function strategyCanvas(theme: TemplateTheme, title: string, blocks: [string, st
     const [text, fill] = blocks[i]!;
     out.push(box('rectangle', column * pitch, y, pitch * span - gap, h, text, theme, fill, 19));
   });
+  // Keep the credit on inserted boards and in image exports, not just in the gallery.
+  STRATEGY_CANVAS_SOURCES[source].forEach(({ name, href }, index) => {
+    const credit = name === 'Strategyzer.com' ? name : name + ' (' + href + ')';
+    out.push(label(0, height + gap + 162 + index * 26, credit, theme, 16));
+  });
   return out;
 }
 
 function businessModel(theme: TemplateTheme): Element[] {
-  return strategyCanvas(theme, pick('Business Model Canvas', 'İş modeli tuvali'), [
-    [pick('Key partners', 'Kilit ortaklar'), FILL.blue],
-    [pick('Key activities', 'Kilit faaliyetler'), FILL.teal],
-    [pick('Key resources', 'Kilit kaynaklar'), FILL.teal],
-    [pick('Value propositions', 'Değer önerisi'), FILL.violet],
-    [pick('Customer relations', 'Müşteri ilişkileri'), FILL.green],
-    [pick('Channels', 'Kanallar'), FILL.green],
-    [pick('Customer segments', 'Müşteri segmentleri'), FILL.amber],
-    [pick('Cost structure', 'Maliyet yapısı'), FILL.red],
-    [pick('Revenue streams', 'Gelir akışları'), FILL.amber],
-  ]);
+  return strategyCanvas(
+    theme,
+    pick('Business Model Canvas', 'İş modeli tuvali'),
+    [
+      [pick('Key partners', 'Kilit ortaklar'), FILL.blue],
+      [pick('Key activities', 'Kilit faaliyetler'), FILL.teal],
+      [pick('Key resources', 'Kilit kaynaklar'), FILL.teal],
+      [pick('Value propositions', 'Değer önerisi'), FILL.violet],
+      [pick('Customer relations', 'Müşteri ilişkileri'), FILL.green],
+      [pick('Channels', 'Kanallar'), FILL.green],
+      [pick('Customer segments', 'Müşteri segmentleri'), FILL.amber],
+      [pick('Cost structure', 'Maliyet yapısı'), FILL.red],
+      [pick('Revenue streams', 'Gelir akışları'), FILL.amber],
+    ],
+    'businessmodel',
+  );
 }
 
 function leanCanvas(theme: TemplateTheme): Element[] {
-  return strategyCanvas(theme, pick('Lean Canvas', 'Yalın tuval'), [
-    [pick('Problem', 'Problem'), FILL.red],
-    [pick('Solution', 'Çözüm'), FILL.green],
-    [pick('Key metrics', 'Kilit metrikler'), FILL.green],
-    [pick('Unique value proposition', 'Benzersiz değer önerisi'), FILL.violet],
-    [pick('Unfair advantage', 'Kopyalanamaz avantaj'), FILL.blue],
-    [pick('Channels', 'Kanallar'), FILL.blue],
-    [pick('Customer segments', 'Müşteri segmentleri'), FILL.amber],
-    [pick('Cost structure', 'Maliyet yapısı'), FILL.red],
-    [pick('Revenue streams', 'Gelir akışları'), FILL.teal],
-  ]);
+  return strategyCanvas(
+    theme,
+    pick('Lean Canvas', 'Yalın tuval'),
+    [
+      [pick('Problem', 'Problem'), FILL.red],
+      [pick('Solution', 'Çözüm'), FILL.green],
+      [pick('Key metrics', 'Kilit metrikler'), FILL.green],
+      [pick('Unique value proposition', 'Benzersiz değer önerisi'), FILL.violet],
+      [pick('Unfair advantage', 'Kopyalanamaz avantaj'), FILL.blue],
+      [pick('Channels', 'Kanallar'), FILL.blue],
+      [pick('Customer segments', 'Müşteri segmentleri'), FILL.amber],
+      [pick('Cost structure', 'Maliyet yapısı'), FILL.red],
+      [pick('Revenue streams', 'Gelir akışları'), FILL.teal],
+    ],
+    'lean',
+  );
 }
 
 /**
