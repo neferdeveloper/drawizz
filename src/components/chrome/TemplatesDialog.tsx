@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../../state/store';
 import { Dialog } from '../ui/Dialog';
-import { TEMPLATES, type TemplateCategory } from '../../domain/templates';
+import { STRATEGY_CANVAS_SOURCES, TEMPLATES, type TemplateCategory } from '../../domain/templates';
 import { createScene } from '../../domain/factory';
 import { sceneToSvg } from '../../domain/exporters';
 import { insertTemplate } from '../toolbar/insertTemplate';
@@ -239,6 +239,10 @@ export function TemplatesDialog() {
   for (const card of matches) counts[card.category]++;
   const visible = matches.filter((card) => shown === 'all' || card.category === shown);
   const current = detail !== null ? visible[detail] : null;
+  const sources =
+    current?.id === 'businessmodel' || current?.id === 'lean'
+      ? STRATEGY_CANVAS_SOURCES[current.id]
+      : [];
 
   // Reuse the outgoing fade on repeated taps. Only the final choice opens.
   const requested = useRef(filter);
@@ -351,6 +355,19 @@ export function TemplatesDialog() {
               <div aria-live="polite">
                 <h3>{current.name}</h3>
                 <p>{current.desc}</p>
+                {sources.length > 0 && (
+                  <p className="template-sources">
+                    {t('templates.sources')}{' '}
+                    {sources.map(({ name, href }, index) => (
+                      <span key={href}>
+                        {index > 0 && ' · '}
+                        <a href={href} target="_blank" rel="noreferrer">
+                          {name}
+                        </a>
+                      </span>
+                    ))}
+                  </p>
+                )}
               </div>
               <button
                 type="button"

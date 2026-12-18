@@ -362,6 +362,10 @@
   color: var(--text-muted);
   margin: 4px 0 0;
 }
+.template-sources a {
+  color: inherit;
+  text-decoration: underline;
+}
 .preview-footer .btn {
   margin-left: auto;
   flex: none;

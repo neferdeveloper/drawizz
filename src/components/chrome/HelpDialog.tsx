@@ -1,6 +1,7 @@
 import { Dialog } from '../ui/Dialog';
 import { Button } from '../ui/Button';
 import { DataLocation } from './DataLocation';
+import { ThirdPartyLicenses } from './ThirdPartyLicenses';
 import { useStore } from '../../state/store';
 import { useT } from '../../i18n/useT';
 import type { MessageKey } from '../../i18n';
@@ -143,6 +144,7 @@ export function HelpDialog() {
         {t('help.noteBody')}
       </div>
 
+      <ThirdPartyLicenses />
       <DataLocation />
     </Dialog>
   );

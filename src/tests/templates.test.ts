@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { layoutFormula } from '../domain/formula';
 import { TEMPLATES } from '../domain/templates';
+import { sceneToSvg } from '../domain/exporters';
 import { createScene } from '../domain/factory';
 import { boundsOfElements, elementCenter, hitTest } from '../domain/geometry';
 import { pyramidBandTops, pyramidRowAt, pyramidRows } from '../domain/render';
@@ -68,6 +69,20 @@ describe('templates', () => {
     expect(upper.x).toBe(lower.x);
     expect(upper.w).toBe(lower.w);
     expect(upper.y + upper.h).toBeLessThan(lower.y);
+  });
+
+  it.each([
+    ['businessmodel', ['Strategyzer.com']],
+    ['lean', ['Ash Maurya', 'Strategyzer.com']],
+  ] as const)('%s displays its source credits below the boxes and exports them', (id, credits) => {
+    const elements = TEMPLATES.find((t) => t.id === id)!.build('light');
+    const body = boundsOfElements(elements.filter((el) => el.type === 'rectangle'))!;
+    const svg = sceneToSvg(docFor(elements));
+    for (const credit of credits) {
+      const entry = elements.find((el) => el.type === 'text' && el.text.includes(credit));
+      expect(entry?.y).toBeGreaterThan(body.y + body.h);
+      expect(svg).toContain(credit);
+    }
   });
 
   it('fits all Gantt tasks under the four week headers', () => {
