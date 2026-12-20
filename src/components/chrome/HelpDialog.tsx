@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Dialog } from '../ui/Dialog';
 import { Button } from '../ui/Button';
 import { DataLocation } from './DataLocation';
@@ -68,6 +69,7 @@ function ShortcutTable({ rows }: { rows: ShortcutRow[] }) {
 }
 
 export function HelpDialog() {
+  const [licenses, setLicenses] = useState('');
   const hasKeyboard = useStore((s) => s.hasKeyboard);
   const closeDialog = useStore((s) => s.closeDialog);
   const openDialog = useStore((s) => s.openDialog);
@@ -144,6 +146,36 @@ export function HelpDialog() {
       </div>
 
       <DataLocation />
+      <details
+        className="help-note"
+        onToggle={async (event) => {
+          if (!event.currentTarget.open || licenses) return;
+          try {
+            const response = await fetch('/licenses/third-party.txt');
+            if (response.ok) setLicenses(await response.text());
+          } catch {
+            // A plain link remains available if the embedded webview blocks fetch.
+          }
+        }}
+      >
+        <summary>{t('help.licenses')}</summary>
+        {licenses ? (
+          <pre
+            style={{
+              whiteSpace: 'pre-wrap',
+              overflowWrap: 'anywhere',
+              maxHeight: '40vh',
+              overflow: 'auto',
+            }}
+          >
+            {licenses}
+          </pre>
+        ) : (
+          <a href="/licenses/third-party.txt" download>
+            third-party.txt
+          </a>
+        )}
+      </details>
     </Dialog>
   );
 }

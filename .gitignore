@@ -25,3 +25,5 @@ screenshots/*.tmp.png
 .idea/
 .DS_Store
 Thumbs.db
+
+/public/licenses/third-party.txt

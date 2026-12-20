@@ -24,3 +24,7 @@ https://github.com/excalidraw/excalidraw
 
 Bu liste bilgilendirme amaçlıdır ve hukuki tavsiye değildir. Bağımlılık sürümleri `package.json`,
 `package-lock.json` ve `src-tauri/Cargo.lock` dosyalarında sabitlenmiştir.
+
+## Arayüz lisansları
+
+`npm run build` öncesinde kilit dosyasındaki kurulu üretim bağımlılıklarının lisansları `public/licenses/third-party.txt` dosyasında toplanır. Fontsource yazı tipleri ve React dahil olmak üzere bu metinlere Yardım penceresinden çevrimdışı erişilebilir. Rust ve platform bağımlılıkları bu npm taramasının kapsamı dışındadır.
