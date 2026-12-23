@@ -381,31 +381,3 @@ export function ColorPicker({
     </div>
   );
 }
-
-/** Swatches rendered inline (kept for the compact rows outside the panel). */
-export function Swatch({
-  color,
-  selected,
-  label,
-  onSelect,
-}: {
-  color: string;
-  selected: boolean;
-  label: string;
-  onSelect: () => void;
-}) {
-  const transparent = color === 'transparent';
-  return (
-    <button
-      type="button"
-      className={`swatch ${transparent ? 'is-transparent' : ''} ${selected ? 'is-selected' : ''}`}
-      style={transparent ? undefined : { background: color }}
-      aria-label={label}
-      aria-pressed={selected}
-      title={label}
-      onClick={onSelect}
-    >
-      {selected ? <Check size={11} aria-hidden="true" /> : null}
-    </button>
-  );
-}

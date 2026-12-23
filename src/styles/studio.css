@@ -268,7 +268,7 @@
 .studio-return:hover {
   color: var(--accent);
 }
-.app-shell.is-focused :is(.rail, .topbar, .inspector, .canvas-empty, .coach-hints, .boards-panel) {
+.app-shell.is-focused :is(.rail, .topbar, .inspector, .canvas-empty, .boards-panel) {
   display: none;
 }
 .app-shell .stage {
@@ -477,9 +477,6 @@
 .inspector .layer-name {
   font: 500 13px var(--font-ui);
 }
-.inspector .layer-type {
-  display: none;
-}
 .inspector .layer-icon {
   display: grid;
   place-items: center;
@@ -610,14 +607,6 @@
 .inspector .section-heading h3 {
   text-transform: none;
   color: var(--text);
-}
-.app-shell .coach-hints li:not(:first-child) {
-  display: none;
-}
-@media (max-width: 700px) {
-  .app-shell .coach-hints {
-    display: none;
-  }
 }
 
 .app-shell:not([data-rail='floating']) .canvas-empty {

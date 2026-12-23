@@ -40,6 +40,17 @@ export function useKeyboardShortcuts(): void {
         else state.openPalette();
         return;
       }
+      const findKey =
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'f';
+      if (findKey && !state.dialog && !state.confirm && !state.editingId) {
+        event.preventDefault();
+        if (state.paletteOpen && state.paletteFind) state.closePalette();
+        else if (state.doc) state.openPalette(true);
+        return;
+      }
       if (state.paletteOpen) return;
       if (state.dialog || state.confirm) return;
       if (state.editingId) return;
@@ -75,6 +86,27 @@ export function useKeyboardShortcuts(): void {
         state.duplicateSelection();
         return;
       }
+      if (mod && lower === 'g') {
+        event.preventDefault();
+        if (event.shiftKey) state.ungroupSelection();
+        else state.groupSelection();
+        return;
+      }
+      // Matched on the physical key: Ctrl+Alt is AltGr, which can change the character.
+      if (mod && event.altKey && (event.code === 'KeyC' || event.code === 'KeyV')) {
+        event.preventDefault();
+        if (event.code === 'KeyC') state.copyStyle();
+        else state.pasteStyle();
+        return;
+      }
+      // Arrows rather than brackets, which need AltGr on a Turkish keyboard.
+      if (mod && (key === 'ArrowUp' || key === 'ArrowDown')) {
+        if (state.selection.length === 0) return;
+        event.preventDefault();
+        if (key === 'ArrowUp') state.arrangeSelection(event.shiftKey ? 'front' : 'forward');
+        else state.arrangeSelection(event.shiftKey ? 'back' : 'backward');
+        return;
+      }
       if (mod && event.shiftKey && lower === 'c') {
         event.preventDefault();
         const doc = state.doc;
@@ -91,9 +123,9 @@ export function useKeyboardShortcuts(): void {
         }
         return;
       }
-      // Copy and paste are handled by the clipboard listeners below; the browser's
+      // Copy, cut and paste are handled by the clipboard listeners below; the browser's
       // own events carry system images that Ctrl V should be able to insert.
-      if (mod && (lower === 'c' || lower === 'v')) {
+      if (mod && (lower === 'c' || lower === 'x' || lower === 'v')) {
         return;
       }
       if (mod && event.shiftKey && lower === 'e') {
@@ -197,6 +229,25 @@ export function useKeyboardShortcuts(): void {
   }, []);
 
   useEffect(() => {
+    /** Labels the system clipboard as ours and adds a picture for other programs. */
+    const publishSelection = (event: ClipboardEvent) => {
+      const state = useStore.getState();
+      try {
+        event.clipboardData?.setData(
+          CLIPBOARD_TYPE,
+          JSON.stringify({ app: 'drawizz', count: state.selection.length }),
+        );
+      } catch {
+        /* Custom clipboard types are best-effort; the in-app clipboard still works. */
+      }
+
+      // Also publish an image flavour, so the very same shortcut pastes into Word or
+      // LibreOffice as a picture. The write happens right after the event, inside the
+      // browser's user-activation window; the in-app clipboard is set separately, so
+      // a blocked image write costs the user nothing.
+      void state.copySelectionImage({ silent: true });
+    };
+
     const onCopy = (event: ClipboardEvent) => {
       const state = useStore.getState();
       if (state.dialog || state.confirm || state.editingId) return;
@@ -207,20 +258,22 @@ export function useKeyboardShortcuts(): void {
       } catch {
         /* The in-app clipboard stays as-is; the image flavour below may still land. */
       }
-      try {
-        event.clipboardData?.setData(
-          CLIPBOARD_TYPE,
-          JSON.stringify({ app: 'drawizz', count: state.selection.length }),
-        );
-      } catch {
-        /* Custom clipboard types are best-effort; the in-app clipboard still works. */
-      }
+      publishSelection(event);
+    };
 
-      // Also publish an image flavour, so the very same Ctrl+C pastes into Word or
-      // LibreOffice as a picture. The write happens right after the event, inside the
-      // browser's user-activation window; the in-app clipboard above is already set, so
-      // a blocked image write costs the user nothing.
-      void state.copySelectionImage({ silent: true });
+    const onCut = (event: ClipboardEvent) => {
+      const state = useStore.getState();
+      if (state.dialog || state.confirm || state.editingId || state.selection.length === 0) return;
+      if (isEditableTarget(event.target)) return;
+      const elements = state.doc?.elements;
+      const removable = state.selection.filter((id) => !elements?.[id]?.locked);
+      if (removable.length > 0) {
+        // The picture reads the selection before its first await, so it is captured while
+        // the elements are still on the board.
+        state.select(removable);
+        publishSelection(event);
+      }
+      state.cutSelection();
     };
 
     const onPaste = (event: ClipboardEvent) => {
@@ -278,6 +331,7 @@ export function useKeyboardShortcuts(): void {
     };
 
     document.addEventListener('copy', onCopy);
+    document.addEventListener('cut', onCut);
     document.addEventListener('paste', onPaste);
 
     // Copying anything from another program requires focusing it first, so losing focus
@@ -294,6 +348,7 @@ export function useKeyboardShortcuts(): void {
 
     return () => {
       document.removeEventListener('copy', onCopy);
+      document.removeEventListener('cut', onCut);
       document.removeEventListener('paste', onPaste);
       window.removeEventListener('blur', forgetOwnCopy);
     };

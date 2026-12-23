@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 
 test.use({ viewport: { width: 1440, height: 1000 }, locale: 'tr-TR' });
 
-test('turkish template gallery: every card is translated and uniform', async ({ page }) => {
+test('turkish template gallery: every card is translated and uniform', async ({ page }, testInfo) => {
   await page.goto('/');
   await page.waitForSelector('.board-title-text', { timeout: 20_000 });
 
@@ -28,7 +28,7 @@ test('turkish template gallery: every card is translated and uniform', async ({ 
   console.log('CARDS =', rows.count);
   console.log('UNIQUE HEIGHTS =', JSON.stringify(rows.uniqueHeights));
   console.log('RAW KEYS =', rows.untranslatedKeys, 'EMPTY NAMES =', rows.emptyNames);
-  await page.screenshot({ path: 'tmp-diag/gallery-tr.png' });
+  await page.screenshot({ path: testInfo.outputPath('gallery-tr.png') });
 
   expect(rows.count).toBe(43);
   expect(rows.untranslatedKeys).toBe(0);

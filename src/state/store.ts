@@ -18,6 +18,7 @@ import {
   bringToFront,
   deleteElements,
   duplicateElements,
+  groupElements,
   moveElements,
   patchElement,
   patchElements,
@@ -30,6 +31,7 @@ import {
   sendToBack,
   selectionCenter,
   toggleLock,
+  ungroupElements,
   updateShapeLabel,
   type SceneShapes,
 } from '../domain/operations';
@@ -46,6 +48,7 @@ import { sceneMetaOf } from '../domain/serialize';
 import {
   viewportForBounds,
   clamp,
+  intersects,
   normalizeAngle,
   zoomAtPoint,
   boundsOfElements,
@@ -57,6 +60,7 @@ import {
   type FontFamily,
   type SceneDoc,
   type SceneMeta,
+  type StrokeStyle,
   type Style,
   type Tool,
   type SaveStatus,
@@ -122,9 +126,7 @@ export interface AppStore {
   doc: SceneDoc | null;
   scenes: SceneMeta[];
   loading: boolean;
-  loadingError: string | null;
   storageAvailable: boolean;
-  storageError: string | null;
   saveStatus: SaveStatus;
   lastSavedAt: string | null;
   saveError: string | null;
@@ -143,6 +145,8 @@ export interface AppStore {
   uiScale: number;
   textSize: number;
   paletteOpen: boolean;
+  /** The palette lists only text found on the open board. */
+  paletteFind: boolean;
   sidebar: 'boards' | null;
   inspectorOpen: boolean;
   reducedMotion: boolean;
@@ -154,6 +158,10 @@ export interface AppStore {
   penColor: string | null;
   penWidth: number;
   penFill: boolean;
+  penDash: StrokeStyle;
+  /** Line up with neighbouring shapes while dragging. */
+  smartGuides: boolean;
+  setSmartGuides: (value: boolean) => void;
   alignSelection: (mode: Alignment) => void;
   zoomToSelection: (behavior?: ScrollBehavior) => void;
   dialog: DialogName;
@@ -173,6 +181,8 @@ export interface AppStore {
    * really our own selection and must come back as editable elements, not a screenshot.
    */
   clipboardAt: number;
+  /** Look copied from one element, waiting to be applied to others. */
+  copiedStyle: Style | null;
   exportScale: number;
   penOnly: boolean;
   palmRejection: boolean;
@@ -223,7 +233,12 @@ export interface AppStore {
   deleteSelection: () => void;
   duplicateSelection: () => void;
   copySelection: () => void;
+  cutSelection: () => void;
   paste: () => void;
+  copyStyle: () => void;
+  pasteStyle: () => void;
+  groupSelection: () => void;
+  ungroupSelection: () => void;
   /** Copies the selection as an image so Word/LibreOffice can paste it. */
   copySelectionImage: (options?: {
     background?: string | null;
@@ -273,7 +288,7 @@ export interface AppStore {
   clearSnapshots: (scope: 'board' | 'all') => Promise<number>;
   deleteSampleBoards: () => Promise<number>;
 
-  openPalette: () => void;
+  openPalette: (find?: boolean) => void;
   closePalette: () => void;
   openDialog: (dialog: DialogName) => void;
   closeDialog: () => void;
@@ -535,6 +550,7 @@ function scheduleViewportSave(): void {
 
 export const useStore = create<AppStore>()((set, get) => {
   let newSample: SceneDoc | null = null;
+  let pasteCount = 0;
   let cancelNavigation: (() => void) | undefined;
 
   // Only explicit navigation commands glide. Input, loading a board and inserting
@@ -697,7 +713,7 @@ export const useStore = create<AppStore>()((set, get) => {
         error instanceof StorageError ? error : new StorageError('unknown', t('store.saveFailed'));
       set({ saveStatus: 'error', saveError: storageError.message });
       if (storageError.code === 'unavailable') {
-        set({ storageAvailable: false, storageError: storageError.message });
+        set({ storageAvailable: false });
       }
       return false;
     }
@@ -742,9 +758,7 @@ export const useStore = create<AppStore>()((set, get) => {
     doc: null,
     scenes: [],
     loading: true,
-    loadingError: null,
     storageAvailable: true,
-    storageError: null,
     saveStatus: 'idle',
     lastSavedAt: null,
     saveError: null,
@@ -764,6 +778,7 @@ export const useStore = create<AppStore>()((set, get) => {
     uiScale: initialUiScale(),
     textSize: readNumber(pref('text-size'), 20, 6, 200),
     paletteOpen: false,
+    paletteFind: false,
     sidebar: null,
     inspectorOpen: true,
     reducedMotion: readFlag(pref('reduced-motion'), false),
@@ -798,6 +813,12 @@ export const useStore = create<AppStore>()((set, get) => {
     penColor: null,
     penWidth: 2,
     penFill: false,
+    penDash: 'solid',
+    smartGuides: readFlag(pref('smart-guides'), true),
+    setSmartGuides: (value) => {
+      writeFlag(pref('smart-guides'), value);
+      set({ smartGuides: value });
+    },
     alignSelection: (mode) => {
       const shapes = shapesNow();
       if (!shapes) return;
@@ -822,6 +843,7 @@ export const useStore = create<AppStore>()((set, get) => {
     canvasSize: { w: 0, h: 0 },
     clipboard: [],
     clipboardAt: 0,
+    copiedStyle: null,
     exportScale: initialExportScale(),
     penOnly: readFlag(pref('pen-only'), false),
     palmRejection: readFlag(pref('palm-rejection'), true),
@@ -868,7 +890,6 @@ export const useStore = create<AppStore>()((set, get) => {
             scenes: metas,
             loading: false,
             storageAvailable: true,
-            storageError: null,
             saveStatus: doc ? 'saved' : 'idle',
             lastSavedAt: doc?.updatedAt ?? null,
           });
@@ -887,7 +908,6 @@ export const useStore = create<AppStore>()((set, get) => {
             scenes: [sceneMetaOf(sample)],
             loading: false,
             storageAvailable: false,
-            storageError: message,
             saveStatus: 'unavailable',
             saveError: message,
             savedRevision: 0,
@@ -923,23 +943,27 @@ export const useStore = create<AppStore>()((set, get) => {
     },
 
     reopenStorage: async () => {
-      const doc = get().doc;
       try {
         const metas = await listScenes();
-        set({ storageAvailable: true, storageError: null, scenes: metas });
-        if (doc) {
-          const saved = await getScene(doc.id);
-          if (!saved) {
-            await saveScene(doc);
-            set({ scenes: await listScenes() });
-          }
+        const id = get().doc?.id;
+        const stored = id ? await getScene(id) : null;
+        set({ storageAvailable: true, scenes: metas });
+        // Edits made while storage was away exist only in memory. Write them before
+        // reporting the board as saved, and write a board that was never stored at all.
+        const pending = get().revision > get().savedRevision;
+        if (id && !stored && !pending) set({ revision: get().savedRevision + 1 });
+        if (!(await get().flushSave())) {
+          get().toast(get().saveError ?? t('store.saveFailed'), 'error');
+          return;
         }
-        set({ saveStatus: doc ? 'saved' : 'idle', revision: 0, savedRevision: 0 });
+        if (get().revision <= get().savedRevision) {
+          set({ saveStatus: get().doc ? 'saved' : 'idle', saveError: null });
+        }
         get().toast(t('store.storageBack'), 'success');
       } catch (error) {
         const message =
           error instanceof StorageError ? error.message : t('store.storageStillUnavailable');
-        set({ storageAvailable: false, storageError: message });
+        set({ storageAvailable: false });
         get().toast(message, 'error');
       }
     },
@@ -1297,8 +1321,68 @@ export const useStore = create<AppStore>()((set, get) => {
         }
         copies.push(copy);
       }
+      pasteCount = 0;
       set({ clipboard: copies, clipboardAt: Date.now() });
       get().toast(t('store.copied', { count: copies.length }), 'info');
+    },
+
+    cutSelection: () => {
+      const shapes = shapesNow();
+      if (!shapes || get().selection.length === 0) return;
+      // Locked elements stay on the board, so they must not reach the clipboard either.
+      const removable = get().selection.filter((id) => !shapes.elements[id]?.locked);
+      if (removable.length === 0) {
+        get().announce(t('store.locked'));
+        return;
+      }
+      set({ selection: removable });
+      get().copySelection();
+      get().deleteSelection();
+    },
+
+    copyStyle: () => {
+      const shapes = shapesNow();
+      const source = shapes && primaryElement(shapes, get().selection);
+      if (!source) return;
+      if (source.type === 'image') {
+        get().toast(t('store.styleNone'), 'info');
+        return;
+      }
+      set({ copiedStyle: { ...source.style } });
+      get().toast(t('store.styleCopied'), 'info');
+    },
+
+    pasteStyle: () => {
+      const shapes = shapesNow();
+      const style = get().copiedStyle;
+      const selection = get().selection;
+      if (!shapes || !style || selection.length === 0) return;
+      const next = patchElements(shapes, selection, (el) => ({
+        ...el,
+        // A picture has no line or fill of its own; only its opacity can follow.
+        style: el.type === 'image' ? { ...el.style, opacity: style.opacity } : { ...style },
+      }));
+      if (next === shapes) return;
+      commit(next);
+      get().announce(t('store.stylePasted', { count: selection.length }));
+    },
+
+    groupSelection: () => {
+      const shapes = shapesNow();
+      if (!shapes) return;
+      const next = groupElements(shapes, get().selection);
+      if (next === shapes) return;
+      commit(next);
+      get().announce(t('store.grouped', { count: get().selection.length }));
+    },
+
+    ungroupSelection: () => {
+      const shapes = shapesNow();
+      if (!shapes) return;
+      const next = ungroupElements(shapes, get().selection);
+      if (next === shapes) return;
+      commit(next);
+      get().announce(t('store.ungrouped'));
     },
 
     paste: () => {
@@ -1309,9 +1393,29 @@ export const useStore = create<AppStore>()((set, get) => {
         elements: Object.fromEntries(clipboard.map((el) => [el.id, el])),
         order: clipboard.map((el) => el.id),
       };
-      const { shapes: duped, newIds } = duplicateElements(sub, sub.order, 24);
+      // Repeated pastes step away from each other instead of stacking invisibly.
+      pasteCount += 1;
+      const { shapes: duped, newIds } = duplicateElements(sub, sub.order, 24 * pasteCount);
       if (newIds.length === 0) return;
-      const merged = addElements(shapes, newIds.map((id) => duped.elements[id]!).filter(Boolean));
+      let copies = newIds.map((id) => duped.elements[id]!).filter(Boolean);
+      const box = boundsOfElements(copies);
+      const { canvasSize } = get();
+      const vp = get().doc!.appState.viewport;
+      if (box && canvasSize.w > 0 && canvasSize.h > 0) {
+        const view = {
+          x: -vp.x / vp.zoom,
+          y: -vp.y / vp.zoom,
+          w: canvasSize.w / vp.zoom,
+          h: canvasSize.h / vp.zoom,
+        };
+        // Copied elsewhere on the board, or on another one: bring the copy into view.
+        if (!intersects(box, view)) {
+          const dx = view.x + view.w / 2 - (box.x + box.w / 2);
+          const dy = view.y + view.h / 2 - (box.y + box.h / 2);
+          copies = copies.map((el) => ({ ...el, x: el.x + dx, y: el.y + dy }));
+        }
+      }
+      const merged = addElements(shapes, copies);
       const bound = withBindings(merged);
       commit(bound, { select: newIds });
       get().announce(t('store.pasted', { count: newIds.length }));
@@ -1390,7 +1494,7 @@ export const useStore = create<AppStore>()((set, get) => {
         const source: SceneShapes = { elements: doc.elements, order: doc.order };
         const picked = selection.filter((id) => Boolean(source.elements[id]));
         if (picked.length === 0) return false;
-        const { shapes: copied } = duplicateElements(
+        const { shapes: copied, newIds } = duplicateElements(
           {
             elements: Object.fromEntries(picked.map((id) => [id, source.elements[id]!])),
             order: picked,
@@ -1400,9 +1504,26 @@ export const useStore = create<AppStore>()((set, get) => {
         );
 
         // Centre the block on the target board's existing content so it lands in view.
-        const incoming = picked
-          .map((id) => copied.elements[id])
-          .filter((el): el is Element => Boolean(el));
+        // Elements keep their ids unless the target already has them, as it does when the
+        // same selection is sent twice; reusing the ids then would list elements twice.
+        const sent = picked.some((id) => target.elements[id]) ? newIds : picked;
+        const arrived = new Set(sent);
+        const incoming = sent.flatMap((id): Element[] => {
+          const el = copied.elements[id];
+          if (!el) return [];
+          if (el.type !== 'arrow' && el.type !== 'line') return [el];
+          // A connector whose other shape stayed behind must not carry a dangling binding:
+          // sync rejects a board that points at an element it does not have.
+          const { startBinding, endBinding } = el;
+          return [
+            {
+              ...el,
+              startBinding:
+                startBinding && arrived.has(startBinding.elementId) ? startBinding : undefined,
+              endBinding: endBinding && arrived.has(endBinding.elementId) ? endBinding : undefined,
+            },
+          ];
+        });
         let dx = 0;
         let dy = 0;
         if (target.order.length > 0 && incoming.length > 0) {
@@ -1792,11 +1913,11 @@ export const useStore = create<AppStore>()((set, get) => {
         get().toast(get().saveError ?? t('store.saveBeforeSwitch'), 'error');
         return false;
       }
-      set({ loading: true, loadingError: null, sidebar: null });
+      set({ loading: true, sidebar: null });
       try {
         const doc = await getScene(id);
         if (!doc) {
-          set({ loading: false, loadingError: 'That board no longer exists.' });
+          set({ loading: false });
           get().toast(t('store.boardMissing'), 'error');
           return false;
         }
@@ -1805,7 +1926,7 @@ export const useStore = create<AppStore>()((set, get) => {
         return true;
       } catch (error) {
         const message = error instanceof StorageError ? error.message : t('store.openFailed');
-        set({ loading: false, loadingError: message });
+        set({ loading: false });
         get().toast(message, 'error');
         return false;
       }
@@ -1844,6 +1965,12 @@ export const useStore = create<AppStore>()((set, get) => {
     duplicateBoard: async (id) => {
       if (!get().storageAvailable) {
         get().toast(t('store.storageUnavailable'), 'error');
+        return;
+      }
+      // The copy is read from storage and replaces the open board, so anything autosave
+      // has not written yet would be missing from the copy and lost from the original.
+      if (!(await get().flushSave())) {
+        get().toast(get().saveError ?? t('store.saveBeforeSwitch'), 'error');
         return;
       }
       try {
@@ -1913,6 +2040,10 @@ export const useStore = create<AppStore>()((set, get) => {
       if (scenes.length === 0) return;
       if (!get().storageAvailable) {
         get().toast(t('store.importUnavailable'), 'error');
+        return;
+      }
+      if (!(await get().flushSave())) {
+        get().toast(get().saveError ?? t('store.saveBeforeSwitch'), 'error');
         return;
       }
       try {
@@ -2023,8 +2154,8 @@ export const useStore = create<AppStore>()((set, get) => {
       }
     },
 
-    openPalette: () => set({ paletteOpen: true }),
-    closePalette: () => set({ paletteOpen: false }),
+    openPalette: (find = false) => set({ paletteOpen: true, paletteFind: find }),
+    closePalette: () => set({ paletteOpen: false, paletteFind: false }),
     openDialog: (dialog) => set({ dialog }),
     closeDialog: () =>
       set({ dialog: null, pendingImportFile: null, formulaAnchor: null, formulaEditingId: null }),

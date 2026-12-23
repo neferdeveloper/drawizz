@@ -1,5 +1,6 @@
 import { connectDots, type Side } from './connect';
 import { HANDLES, handlePoint, worldToScreen } from '../../domain/geometry';
+import type { GuideLine } from '../../domain/guides';
 import type { Bounds, Point, Viewport } from '../../domain/types';
 
 const connectorRotation: Record<Side, number> = { top: -90, right: 0, bottom: 90, left: 180 };
@@ -11,6 +12,7 @@ interface SelectionOverlayProps {
   endpoints: { start: Point; end: Point } | null;
   connectBounds: Bounds | null;
   marquee: Bounds | null;
+  guides: GuideLine[];
 }
 
 /** Screen-space offset from the frame's top edge to the rotate handle. */
@@ -23,6 +25,7 @@ export function SelectionOverlay({
   endpoints,
   connectBounds,
   marquee,
+  guides,
 }: SelectionOverlayProps) {
   const screen = bounds
     ? {
@@ -45,6 +48,28 @@ export function SelectionOverlay({
 
   return (
     <svg className="canvas-overlay" aria-hidden="true">
+      {guides.map((guide) => {
+        const a = worldToScreen(
+          viewport,
+          guide.axis === 'x' ? guide.at : guide.from,
+          guide.axis === 'x' ? guide.from : guide.at,
+        );
+        const b = worldToScreen(
+          viewport,
+          guide.axis === 'x' ? guide.at : guide.to,
+          guide.axis === 'x' ? guide.to : guide.at,
+        );
+        return (
+          <line
+            key={guide.axis + guide.at}
+            className="smart-guide"
+            x1={a.x}
+            y1={a.y}
+            x2={b.x}
+            y2={b.y}
+          />
+        );
+      })}
       {screen && !marquee ? (
         <rect
           className={`selection-frame ${showHandles ? '' : 'is-plain'}`}

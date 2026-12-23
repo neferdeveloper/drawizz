@@ -217,12 +217,6 @@ export function polygonVertices(el: {
   return angles.map((angle) => ({ x: cx + Math.cos(angle) * rx, y: cy + Math.sin(angle) * ry }));
 }
 
-export function shapeOutline(el: ShapeElement): Point[] {
-  if (el.type === 'star') return starVertices(el);
-  if (el.type === 'polygon') return polygonVertices(el);
-  return [];
-}
-
 export function pointInPolygon(p: Point, polygon: Point[]): boolean {
   let inside = false;
   for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
@@ -335,10 +329,6 @@ export function hitDistance(el: Element, p: Point): number {
     return Math.hypot(local.x - closest.x, local.y - closest.y);
   }
   return pointInShape(el, p) ? 0 : distanceToShapeOutline(el, p) - el.style.strokeWidth / 2;
-}
-
-export function hitTestElement(el: Element, p: Point, tolerance: number): boolean {
-  return hitDistance(el, p) <= tolerance;
 }
 
 export function hitTest(

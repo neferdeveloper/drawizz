@@ -7,17 +7,23 @@ import {
   Copy,
   FileImage,
   FileCode2,
+  Group,
   ImagePlus,
   Lock,
   LockOpen,
   Maximize,
   MousePointerSquareDashed,
+  Paintbrush,
+  PaintbrushVertical,
   Scan,
+  Scissors,
   Trash2,
+  Ungroup,
 } from 'lucide-react';
 import { useStore } from '../../state/store';
 import { useT } from '../../i18n/useT';
 import { insertImageFile } from '../../utils/insertImage';
+import { groupStateOf } from '../../domain/operations';
 
 export interface ContextMenuState {
   x: number;
@@ -59,6 +65,8 @@ export function CanvasContextMenu({ x, y, hasTarget, onClose }: CanvasContextMen
     const first = s.selection[0] ? s.doc?.elements[s.selection[0]] : undefined;
     return first?.locked === true;
   });
+  const grouped = useStore((s) => groupStateOf(s.doc?.elements ?? {}, s.selection));
+  const hasStyle = useStore((s) => s.copiedStyle !== null);
   const [active, setActive] = useState(0);
 
   const state = () => useStore.getState();
@@ -86,32 +94,88 @@ export function CanvasContextMenu({ x, y, hasTarget, onClose }: CanvasContextMen
                 state().toast(t('menu.copied'), 'success');
               },
             },
+            {
+              key: 'cut',
+              label: t('menu.cut'),
+              shortcut: 'Ctrl X',
+              icon: <Scissors size={15} aria-hidden="true" />,
+              run: () => state().cutSelection(),
+              disabled: lockState && selection.length === 1,
+            },
           ],
         },
+        {
+          key: 'style',
+          items: [
+            {
+              key: 'copyStyle',
+              label: t('menu.copyStyle'),
+              shortcut: 'Ctrl Alt C',
+              icon: <Paintbrush size={15} aria-hidden="true" />,
+              run: () => state().copyStyle(),
+            },
+            {
+              key: 'pasteStyle',
+              label: t('menu.pasteStyle'),
+              shortcut: 'Ctrl Alt V',
+              icon: <PaintbrushVertical size={15} aria-hidden="true" />,
+              run: () => state().pasteStyle(),
+              disabled: !hasStyle,
+            },
+          ],
+        },
+        ...(grouped === 'none'
+          ? []
+          : [
+              {
+                key: 'group',
+                items: [
+                  grouped === 'group'
+                    ? {
+                        key: 'ungroup',
+                        label: t('group.ungroup'),
+                        shortcut: 'Ctrl Shift G',
+                        icon: <Ungroup size={15} aria-hidden="true" />,
+                        run: () => state().ungroupSelection(),
+                      }
+                    : {
+                        key: 'group',
+                        label: t('group.group'),
+                        shortcut: 'Ctrl G',
+                        icon: <Group size={15} aria-hidden="true" />,
+                        run: () => state().groupSelection(),
+                      },
+                ],
+              },
+            ]),
         {
           key: 'arrange',
           items: [
             {
               key: 'front',
               label: t('inspector.toFront'),
+              shortcut: 'Ctrl Shift ↑',
               icon: <ArrowUpToLine size={15} aria-hidden="true" />,
               run: () => state().arrangeSelection('front'),
             },
             {
               key: 'forward',
               label: t('inspector.forward'),
+              shortcut: 'Ctrl ↑',
               icon: <ArrowUpToLine size={15} aria-hidden="true" />,
               run: () => state().arrangeSelection('forward'),
             },
             {
               key: 'backward',
               label: t('inspector.backward'),
+              shortcut: 'Ctrl ↓',
               icon: <ArrowDownToLine size={15} aria-hidden="true" />,
               run: () => state().arrangeSelection('backward'),
             },
             {
               key: 'back',
               label: t('inspector.toBack'),
+              shortcut: 'Ctrl Shift ↓',
               icon: <ArrowDownToLine size={15} aria-hidden="true" />,
               run: () => state().arrangeSelection('back'),
             },

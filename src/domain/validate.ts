@@ -21,6 +21,7 @@ const styleSchema = z.object({
   strokeWidth: z.number().finite().min(0).max(64),
   roughness: z.enum(['clean', 'sketch']),
   opacity: z.number().finite().min(0).max(1),
+  strokeStyle: z.enum(['solid', 'dashed', 'dotted']).optional(),
 });
 
 const alignSchema = z.enum(['left', 'center', 'right']);
@@ -43,6 +44,12 @@ const baseShape = {
   locked: z.boolean(),
   hidden: z.boolean().optional(),
   layerName: z.string().max(100).optional(),
+  groupId: z
+    .string()
+    .min(1)
+    .max(120)
+    .regex(/^[A-Za-z0-9_-]+$/, 'invalid id')
+    .optional(),
 };
 
 const labelSchema = z.object({

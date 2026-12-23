@@ -336,22 +336,6 @@ export function shapeFeatures(strokes: DrawnStroke[]): ShapeFeatures {
   };
 }
 
-/**
- * Distance between two feature vectors in units of allowed deviation.
- *
- * Same units as {@link featureDistance}, minus the learned-rule bookkeeping: this is the
- * comparison against the built-in skeletons.
- */
-function templateFeatureDistance(a: ShapeFeatures, b: ShapeFeatures): number {
-  let total = 0;
-  for (const key of FEATURE_KEYS) {
-    const tolerance = FEATURE_TOLERANCE[key];
-    const delta = (a[key] - b[key]) / tolerance;
-    total += delta * delta;
-  }
-  return Math.sqrt(total / FEATURE_KEYS.length);
-}
-
 /** A rule learned from a correction: this hand's numbers for one symbol, plus their spread. */
 export interface LearnedRule {
   latex: string;
@@ -1004,7 +988,6 @@ interface PreparedTemplate {
   role: HandwritingSymbol['role'];
   strokes: Point[][];
   strokeCount: number;
-  features: ShapeFeatures;
 }
 
 let prepared: PreparedTemplate[] | null = null;
@@ -1020,7 +1003,6 @@ function preparedTemplates(): PreparedTemplate[] {
       role: template.role ?? 'atom',
       strokes: normalizeStrokes(template.strokes, size),
       strokeCount: template.strokes.length,
-      features: shapeFeatures(template.strokes),
     };
   });
   return prepared;
@@ -1029,39 +1011,6 @@ function preparedTemplates(): PreparedTemplate[] {
 export interface SymbolCandidate {
   latex: string;
   confidence: number;
-}
-
-/** A template the user taught the app by correcting a reading. Strokes are already normalised. */
-export interface LearnedTemplate {
-  latex: string;
-  strokes: Point[][];
-}
-
-/**
- * Raw per-template distances, for diagnostics and tests.
- *
- * Recogniser tuning is impossible to do honestly without these numbers: a wrong reading
- * looks like a mystery until you can see which template was actually closest.
- */
-export function symbolScores(
-  strokes: DrawnStroke[],
-): { latex: string; ink: number; structure: number }[] {
-  const box = boundsOfPoints(strokes.flatMap((s) => s.points));
-  const input = normalizeStrokes(strokes, Math.max(box.w, box.h));
-  const features = shapeFeatures(strokes);
-  const out: { latex: string; ink: number; structure: number }[] = [];
-  for (const template of preparedTemplates()) {
-    let ink = Infinity;
-    if (template.strokeCount === strokes.length) ink = strokesDistance(input, template.strokes);
-    if (strokes.length <= 4 && template.strokeCount <= 4) {
-      const joined = joinedDistance(input, template.strokes);
-      if (joined < ink) ink = joined;
-    }
-    if (!Number.isFinite(ink)) continue;
-    out.push({ latex: template.latex, ink, structure: templateFeatureDistance(features, template.features) });
-  }
-  out.sort((a, b) => a.ink - b.ink);
-  return out;
 }
 
 /**
@@ -1633,23 +1582,4 @@ export function recognizeHandwriting(
   const confidence = symbols.length ? Math.min(...symbols.map((s) => s.confidence)) : 0;
   const alternatives = groups.length === 1 ? rankSymbols(groups[0]!, learned) : [];
   return { latex, confidence, symbols, empty: !latex.trim(), alternatives };
-}
-
-/** Symbols the recogniser knows, for the "what can I draw" hint in the UI. */
-export const HANDWRITING_ALPHABET =
-  '0–9 + − = × ÷ ( ) a b c n t x y i | ∫ √ a/b üst alt';
-
-/**
- * The built-in skeletons, exposed for tests.
- *
- * A template that cannot recognise itself is a broken template, and that is invisible
- * from the outside: it just makes one digit "never work" while everything else looks
- * fine. The round-trip test in the suite walks this list.
- */
-export function templateSamples(): { label: string; latex: string; strokes: DrawnStroke[] }[] {
-  return TEMPLATES.map((template) => ({
-    label: template.label,
-    latex: template.latex ?? template.label,
-    strokes: template.strokes,
-  }));
 }

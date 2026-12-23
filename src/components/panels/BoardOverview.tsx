@@ -20,6 +20,7 @@ import { canAlign } from '../../domain/operations';
 import { useStore } from '../../state/store';
 import { useT } from '../../i18n/useT';
 import { IconButton } from '../ui/IconButton';
+import { DashPicker } from './DashPicker';
 
 const modes = [
   ['left', AlignStartVertical],
@@ -71,6 +72,7 @@ export function Brush() {
   const penColor = useStore((s) => s.penColor);
   const width = useStore((s) => s.penWidth);
   const filled = useStore((s) => s.penFill);
+  const dash = useStore((s) => s.penDash);
   return (
     <section className="inspector-section studio-brush">
       <div className="section-heading">
@@ -126,6 +128,9 @@ export function Brush() {
             <i style={{ height: w }} />
           </button>
         ))}
+      </div>
+      <div className="studio-dash">
+        <DashPicker value={dash} onChange={(penDash) => useStore.setState({ penDash })} />
       </div>
     </section>
   );

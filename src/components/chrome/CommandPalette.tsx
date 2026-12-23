@@ -15,6 +15,7 @@ import {
   Plus,
   Redo2,
   Save,
+  Search,
   Settings2,
   Sigma,
   Square,
@@ -32,13 +33,14 @@ import { insertTemplate } from '../toolbar/insertTemplate';
 import { insertShape } from '../toolbar/insertShape';
 import { TOOL_SHORTCUTS } from '../../domain/factory';
 import { TEMPLATES } from '../../domain/templates';
+import { boardTexts } from '../../domain/find';
 import type { Tool } from '../../domain/types';
 import { useT } from '../../i18n/useT';
 import type { MessageKey } from '../../i18n';
 
 interface Command {
   id: string;
-  group: 'tools' | 'boards' | 'templates' | 'view' | 'windows';
+  group: 'found' | 'tools' | 'boards' | 'templates' | 'view' | 'windows';
   label: string;
   keywords: string;
   shortcut?: string;
@@ -78,7 +80,12 @@ function score(query: string, label: string, keywords: string): number {
   return 40 - gaps / 10;
 }
 
+/** Text matches shown among ordinary commands; find mode lists more. */
+const FOUND_INLINE = 6;
+const RESULT_LIMIT = 40;
+
 export function CommandPalette() {
+  const find = useStore((s) => s.paletteFind);
   const open = useStore((s) => s.paletteOpen);
   const closePalette = useStore((s) => s.closePalette);
   const doc = useStore((s) => s.doc);
@@ -95,7 +102,7 @@ export function CommandPalette() {
     setActive(0);
     const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
     return () => window.clearTimeout(timer);
-  }, [open]);
+  }, [open, find]);
 
   const commands = useMemo<Command[]>(() => {
     const state = () => useStore.getState();
@@ -186,6 +193,20 @@ export function CommandPalette() {
         <Plus size={15} />,
         () => void state().createBoard(t('common.untitledBoard')),
       ],
+      [
+        'find',
+        t('palette.findTitle'),
+        'Ctrl F',
+        <Search size={15} />,
+        () => state().openPalette(true),
+      ],
+      [
+        'guides',
+        t('inspector.smartGuides'),
+        undefined,
+        <Square size={15} />,
+        () => state().setSmartGuides(!state().smartGuides),
+      ],
       ['fit', t('canvas.fit'), 'Ctrl 0', <Image size={15} />, () => state().fitToContent('smooth')],
       ['zoom', t('canvas.zoomIn'), 'Ctrl +', <Plus size={15} />, () => state().zoomIn()],
       [
@@ -220,15 +241,45 @@ export function CommandPalette() {
     return list;
   }, [scenes, t]);
 
+  const texts = useMemo(() => (open && doc ? boardTexts(doc) : []), [open, doc]);
+
   const results = useMemo(() => {
-    if (!query.trim()) return commands.slice(0, 40);
-    return commands
+    const term = foldSearch(query.trim());
+    const found = (limit: number): Command[] =>
+      texts
+        .filter((entry) => foldSearch(entry.text).includes(term))
+        .slice(0, limit)
+        .map((entry) => ({
+          id: `found:${entry.id}`,
+          group: 'found',
+          label: entry.text,
+          keywords: '',
+          icon: entry.formula ? <Sigma size={15} /> : <Type size={15} />,
+          run: () => {
+            const state = useStore.getState();
+            state.setTool('select');
+            state.select([entry.id]);
+            state.zoomToSelection('smooth');
+          },
+        }));
+    if (find) return found(RESULT_LIMIT);
+    if (!term) return commands.slice(0, RESULT_LIMIT);
+    const ranked = commands
       .map((command) => ({ command, value: score(query, command.label, command.keywords) }))
       .filter((entry) => entry.value > 0)
       .sort((a, b) => b.value - a.value)
-      .slice(0, 40)
       .map((entry) => entry.command);
-  }, [commands, query]);
+    // One letter matches nearly every text on a board, so it only searches commands.
+    if (term.length < 2) return ranked.slice(0, RESULT_LIMIT);
+    const matches = found(FOUND_INLINE);
+    const isExact = (command: Command) =>
+      foldSearch(`${command.label} ${command.keywords}`).includes(term);
+    return [
+      ...ranked.filter(isExact),
+      ...matches,
+      ...ranked.filter((command) => !isExact(command)),
+    ].slice(0, RESULT_LIMIT);
+  }, [commands, query, texts, find]);
 
   useEffect(() => {
     setActive(0);
@@ -249,6 +300,7 @@ export function CommandPalette() {
 
   const groupLabel = (group: Command['group']) =>
     ({
+      found: t('palette.group.found'),
       tools: t('palette.group.tools'),
       boards: t('palette.group.boards'),
       templates: t('palette.group.templates'),
@@ -265,14 +317,14 @@ export function CommandPalette() {
         if (event.target === event.currentTarget) closePalette();
       }}
     >
-      <div className="palette" role="dialog" aria-modal="true" aria-label={t('palette.title')}>
+      <div className="palette" role="dialog" aria-modal="true" aria-label={t(find ? 'palette.findTitle' : 'palette.title')}>
         <div className="palette-search">
           <input
             ref={inputRef}
             className="palette-input"
             value={query}
-            placeholder={t('palette.placeholder')}
-            aria-label={t('palette.placeholder')}
+            placeholder={t(find ? 'palette.findPlaceholder' : 'palette.placeholder')}
+            aria-label={t(find ? 'palette.findPlaceholder' : 'palette.placeholder')}
             spellCheck={false}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
@@ -301,7 +353,7 @@ export function CommandPalette() {
         </div>
 
         {results.length === 0 ? (
-          <p className="palette-empty">{t('palette.empty')}</p>
+          <p className="palette-empty">{t(find ? 'palette.findEmpty' : 'palette.empty')}</p>
         ) : (
           <ul className="palette-list" ref={listRef} role="listbox">
             {results.map((command, index) => {

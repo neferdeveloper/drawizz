@@ -187,7 +187,7 @@ await mkdir(path.join(root, 'public', 'icons'), { recursive: true });
 await sharp(maskable).toFile(path.join(root, 'public', 'icons', 'maskable-512.png'));
 
 // Desktop/PWA brand tile kept in sync with the modern logo (icon.png + favicons).
-// Those are refreshed by scripts/generate-icon.mjs; here we only report the source.
+// Those are refreshed by scripts/generate-app-icon.mjs; here we only report the source.
 
 console.log(
   `Android icons regenerated from ${path.relative(root, brand)} ` +

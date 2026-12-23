@@ -10,6 +10,8 @@ Hiçbir bulut, üyelik veya telemetri yoktur; tahtalarınız cihazınızda kalı
 - Dikdörtgen, elips, elmas, yıldız, üçgen, beşgen, altıgen, çizgi, ok ve serbest çizim araçları.
 - Kalemle çizilen şekiller bırakıldığında şekle dönüşür (daire, kutu, elmas, yıldız vb.).
 - Taşıma, 8 kollu boyutlandırma, çoğaltma, sıralama, kilitleme ve etiketleme.
+- Gruplama (`Ctrl G`), hizalama kılavuzları, stil kopyalama ve düz/kesikli/noktalı çizgi seçenekleri.
+- `Ctrl F` ile açık tahtadaki metin, etiket ve formüllerde arama.
 - Şekillere bağlanan oklar: şekil taşındığında veya boyutlandığında ok birlikte gelir.
 - 39 şablon (integral, türev, ikinci dereceden denklemler, birim çember dahil).
 - **M** tuşuyla matematik yazımı: yerel MathJax TeX fontuyla çevrimdışı SVG/PNG çıktısı,
@@ -34,9 +36,9 @@ Hiçbir bulut, üyelik veya telemetri yoktur; tahtalarınız cihazınızda kalı
 
 Hazır kurulum dosyaları GitHub **Releases** bölümündedir:
 
-- `Drawizz_1.5.10_x64-setup.exe` — Windows kurulumu
-- `Drawizz_1.5.10_x64_en-US.msi` — Windows MSI kurulumu
-- `Drawizz-1.5.10-tablet-arm64.apk` — Android tablet (arm64)
+- `Drawizz_<sürüm>_x64-setup.exe` — Windows kurulumu
+- `Drawizz_<sürüm>_x64_en-US.msi` — Windows MSI kurulumu
+- `Drawizz-<sürüm>-tablet-arm64.apk` — Android tablet (arm64)
 
 > Not: Kurulum dosyaları imza sertifikasıyla değil, geliştirme anahtarıyla paketlenmiştir.
 

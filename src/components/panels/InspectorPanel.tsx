@@ -14,15 +14,19 @@ import {
   Download,
   Eraser,
   Grid3x3,
+  Group,
   History,
   Info,
   Lock,
   LockOpen,
   Magnet,
   Moon,
+  Paintbrush,
+  PaintbrushVertical,
   Sigma,
   Sun,
   Trash2,
+  Ungroup,
   Upload,
   X,
 } from 'lucide-react';
@@ -34,6 +38,8 @@ import { elementTypeLabel } from '../../utils/format';
 import { IconButton } from '../ui/IconButton';
 import { ColorPicker } from '../ui/ColorPicker';
 import { alphaOf, withAlpha } from '../../domain/color';
+import { groupStateOf } from '../../domain/operations';
+import { DashPicker } from './DashPicker';
 import { LayersPanel } from './LayersPanel';
 import { HISTORY_DEPTHS } from '../../domain/types';
 import type { Element, FontFamily, Style } from '../../domain/types';
@@ -263,6 +269,11 @@ function InspectorSelection({ elementCount }: { elementCount: number }) {
   const arrangeSelection = useStore((s) => s.arrangeSelection);
   const toggleLockSelected = useStore((s) => s.toggleLockSelected);
   const duplicateSelection = useStore((s) => s.duplicateSelection);
+  const groupSelection = useStore((s) => s.groupSelection);
+  const ungroupSelection = useStore((s) => s.ungroupSelection);
+  const copyStyle = useStore((s) => s.copyStyle);
+  const pasteStyle = useStore((s) => s.pasteStyle);
+  const hasStyle = useStore((s) => s.copiedStyle !== null);
   const deleteSelection = useStore((s) => s.deleteSelection);
   const t = useT();
   const rowInputs = useRef<Array<HTMLInputElement | null>>([]);
@@ -283,6 +294,7 @@ function InspectorSelection({ elementCount }: { elementCount: number }) {
   if (!primary) return null;
 
   const style: Style = primary.style;
+  const grouped = groupStateOf(doc.elements, selection);
   const imageSelected = primary.type === 'image';
   const formulaSelected = primary.type === 'formula' && elementCount === 1;
   const pyramid = primary.type === 'pyramid' ? primary : null;
@@ -458,6 +470,16 @@ function InspectorSelection({ elementCount }: { elementCount: number }) {
           </div>
         </div>
       )}
+
+      {!imageSelected && primary.type !== 'text' && primary.type !== 'formula' ? (
+        <div className="control-block">
+          <span className="control-label">{t('inspector.dash')}</span>
+          <DashPicker
+            value={style.strokeStyle ?? 'solid'}
+            onChange={(strokeStyle) => updateSelectedStyle({ strokeStyle })}
+          />
+        </div>
+      ) : null}
 
       <AngleBlock primary={primary} />
 
@@ -651,6 +673,28 @@ function InspectorSelection({ elementCount }: { elementCount: number }) {
           <Copy size={14} aria-hidden="true" />
           {t('common.duplicate')}
         </button>
+        {grouped !== 'none' ? (
+          <button
+            type="button"
+            className="action-btn"
+            onClick={grouped === 'group' ? ungroupSelection : groupSelection}
+          >
+            {grouped === 'group' ? (
+              <Ungroup size={14} aria-hidden="true" />
+            ) : (
+              <Group size={14} aria-hidden="true" />
+            )}
+            {t(grouped === 'group' ? 'group.ungroup' : 'group.group')}
+          </button>
+        ) : null}
+        <button type="button" className="action-btn" disabled={imageSelected} onClick={copyStyle}>
+          <Paintbrush size={14} aria-hidden="true" />
+          {t('menu.copyStyle')}
+        </button>
+        <button type="button" className="action-btn" disabled={!hasStyle} onClick={pasteStyle}>
+          <PaintbrushVertical size={14} aria-hidden="true" />
+          {t('menu.pasteStyle')}
+        </button>
         <button
           type="button"
           className="action-btn action-danger"
@@ -673,6 +717,8 @@ function InspectorBoard() {
   const setLang = useStore((s) => s.setLang);
   const toggleGrid = useStore((s) => s.toggleGrid);
   const toggleSnap = useStore((s) => s.toggleSnap);
+  const smartGuides = useStore((s) => s.smartGuides);
+  const setSmartGuides = useStore((s) => s.setSmartGuides);
   const reduced = useStore((s) => s.reducedMotion);
   const toggleMotion = useStore((s) => s.toggleMotion);
   const penOnly = useStore((s) => s.penOnly);
@@ -712,6 +758,11 @@ function InspectorBoard() {
         <Switch label={t('motion.less')} checked={reduced} onChange={toggleMotion} />
         <Switch label={t('inspector.dotGrid')} checked={doc.appState.grid} onChange={toggleGrid} />
         <Switch label={t('inspector.snap')} checked={doc.appState.snap} onChange={toggleSnap} />
+        <Switch
+          label={t('inspector.smartGuides')}
+          checked={smartGuides}
+          onChange={() => setSmartGuides(!smartGuides)}
+        />
       </div>
 
       <div className="control-block">

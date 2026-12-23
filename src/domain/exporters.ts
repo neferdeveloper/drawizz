@@ -9,6 +9,7 @@ import {
   shapeLabelLayout,
   shapePath,
   SANS_STACK,
+  strokeDash,
   textAnchorFor,
   textX,
 } from './render';
@@ -49,14 +50,28 @@ function resolvedDoc(doc: SceneDoc): SceneDoc {
   };
 }
 
+function dashMarkup(el: Element): string {
+  const dash = strokeDash(el.style);
+  return dash ? ` stroke-dasharray="${dash.join(' ')}"` : '';
+}
+
+function applyDash(ctx: CanvasRenderingContext2D, el: Element): void {
+  const dash = strokeDash(el.style);
+  if (!dash) return;
+  ctx.setLineDash(dash);
+  ctx.lineCap = 'round';
+}
+
 function shapeMarkup(el: ShapeElement): string {
   const d = shapePath(el);
+  const dash = dashMarkup(el);
+  const cap = dash ? `${dash} stroke-linecap="round"` : '';
   const fill = el.style.fill === 'transparent' ? 'none' : el.style.fill;
   const rotate =
     el.angle === 0
       ? ''
       : ` transform="rotate(${((el.angle * 180) / Math.PI).toFixed(2)} ${(el.x + el.w / 2).toFixed(2)} ${(el.y + el.h / 2).toFixed(2)})"`;
-  const base = `<path d="${d}" fill="${escapeXml(fill)}" stroke="${escapeXml(el.style.stroke)}" stroke-width="${el.style.strokeWidth}" stroke-linejoin="round" opacity="${el.style.opacity}"${rotate}/>`;
+  const base = `<path d="${d}" fill="${escapeXml(fill)}" stroke="${escapeXml(el.style.stroke)}" stroke-width="${el.style.strokeWidth}" stroke-linejoin="round"${cap} opacity="${el.style.opacity}"${rotate}/>`;
   if (el.style.roughness !== 'sketch') return `<g>${base}</g>`;
   const outlines = sketchOutline(el);
   const first = outlines[0]!;
@@ -65,7 +80,9 @@ function shapeMarkup(el: ShapeElement): string {
     fill === 'none'
       ? ''
       : `<path d="${first}" fill="${escapeXml(fill)}" stroke="none" opacity="${el.style.opacity}"${rotate}/>`;
-  const penA = `<path d="${first}" fill="none" stroke="${escapeXml(el.style.stroke)}" stroke-width="${el.style.strokeWidth}" stroke-linecap="round" stroke-linejoin="round" opacity="${el.style.opacity}"${rotate}/>`;
+  const penA = `<path d="${first}" fill="none" stroke="${escapeXml(el.style.stroke)}" stroke-width="${el.style.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${dash} opacity="${el.style.opacity}"${rotate}/>`;
+  // A second, offset pass would fill the gaps of a dashed outline.
+  if (dash) return `<g>${wash}${penA}</g>`;
   const penB = `<path d="${second}" fill="none" stroke="${escapeXml(el.style.stroke)}" stroke-width="${Math.max(0.6, el.style.strokeWidth * 0.6)}" stroke-linecap="round" stroke-linejoin="round" opacity="${el.style.opacity * 0.55}"${rotate}/>`;
   return `<g>${wash}${penA}${penB}</g>`;
 }
@@ -147,10 +164,12 @@ function elementMarkup(el: Element): string {
         ? ''
         : ` transform="rotate(${((el.angle * 180) / Math.PI).toFixed(2)} ${(el.x + el.w / 2).toFixed(2)} ${(el.y + el.h / 2).toFixed(2)})"`;
     const stroke = escapeXml(el.style.stroke);
+    const dash = dashMarkup(el);
+    const cap = dash ? `${dash} stroke-linecap="round"` : '';
     const bands = rows
       .map(
         (row) =>
-          `<path d="${row.d}" fill="${row.color}" fill-opacity="0.24" stroke="${stroke}" stroke-width="${el.style.strokeWidth}" stroke-linejoin="round"/>`,
+          `<path d="${row.d}" fill="${row.color}" fill-opacity="0.24" stroke="${stroke}" stroke-width="${el.style.strokeWidth}" stroke-linejoin="round"${cap}/>`,
       )
       .join('');
     const labels = rows
@@ -185,7 +204,7 @@ function elementMarkup(el: Element): string {
     );
   }
   if (el.type === 'freehand') {
-    return `<path d="${freehandPath(el)}" fill="none" stroke="${escapeXml(el.style.stroke)}" stroke-width="${el.style.strokeWidth}" stroke-linecap="round" stroke-linejoin="round" opacity="${el.style.opacity}"/>`;
+    return `<path d="${freehandPath(el)}" fill="none" stroke="${escapeXml(el.style.stroke)}" stroke-width="${el.style.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${dashMarkup(el)} opacity="${el.style.opacity}"/>`;
   }
   if (isLinear(el)) {
     const pts = el.points
@@ -217,7 +236,7 @@ function elementMarkup(el: Element): string {
         el.style.opacity,
       );
     }
-    return `<g opacity="${el.style.opacity}"><polyline points="${pts}" fill="none" stroke="${escapeXml(el.style.stroke)}" stroke-width="${el.style.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"/>${heads.join('')}</g>${labelMarkup}`;
+    return `<g opacity="${el.style.opacity}"><polyline points="${pts}" fill="none" stroke="${escapeXml(el.style.stroke)}" stroke-width="${el.style.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${dashMarkup(el)}/>${heads.join('')}</g>${labelMarkup}`;
   }
   return '';
 }
@@ -312,6 +331,7 @@ function drawShape(ctx: CanvasRenderingContext2D, el: ShapeElement): void {
   ctx.lineWidth = el.style.strokeWidth;
   ctx.strokeStyle = el.style.stroke;
   ctx.fillStyle = el.style.fill === 'transparent' ? 'transparent' : el.style.fill;
+  applyDash(ctx, el);
   if (el.style.roughness === 'sketch') {
     // Same two-pass hand-drawn outline the live canvas uses.
     const outlines = sketchOutline(el);
@@ -323,7 +343,7 @@ function drawShape(ctx: CanvasRenderingContext2D, el: ShapeElement): void {
     }
     ctx.globalAlpha = el.style.opacity;
     ctx.stroke(first);
-    if (second) {
+    if (second && !strokeDash(el.style)) {
       ctx.save();
       ctx.globalAlpha = el.style.opacity * 0.55;
       ctx.lineWidth = Math.max(0.6, el.style.strokeWidth * 0.6);
@@ -444,6 +464,7 @@ function drawElement(
     ctx.lineWidth = el.style.strokeWidth;
     ctx.strokeStyle = el.style.stroke;
     ctx.lineJoin = 'round';
+    applyDash(ctx, el);
     for (const row of rows) {
       const path = new Path2D(row.d);
       ctx.globalAlpha = el.style.opacity * 0.24;
@@ -511,6 +532,7 @@ function drawElement(
     ctx.lineWidth = el.style.strokeWidth;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
+    applyDash(ctx, el);
     ctx.stroke(path);
     ctx.restore();
     return;
@@ -523,6 +545,7 @@ function drawElement(
     ctx.lineWidth = el.style.strokeWidth;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
+    applyDash(ctx, el);
     ctx.beginPath();
     el.points.forEach((p, i) => {
       const px = el.x + p.x;

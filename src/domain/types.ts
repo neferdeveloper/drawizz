@@ -22,9 +22,8 @@ export const HISTORY_DEPTHS = [25, 50, 100, 200, 500] as const;
 export type ElementId = string;
 
 export type ShapeKind = 'rectangle' | 'ellipse' | 'diamond' | 'star' | 'polygon' | 'pyramid';
-export type ElementKind = ShapeKind | 'text' | 'formula' | 'arrow' | 'line' | 'freehand' | 'image';
-
 export type Roughness = 'clean' | 'sketch';
+export type StrokeStyle = 'solid' | 'dashed' | 'dotted';
 export type TextAlign = 'left' | 'center' | 'right';
 export type FontFamily = 'sans' | 'serif' | 'hand' | 'mono';
 export type Anchor = 'auto' | 'top' | 'right' | 'bottom' | 'left';
@@ -36,6 +35,8 @@ export interface Style {
   strokeWidth: number;
   roughness: Roughness;
   opacity: number;
+  /** Optional so older boards keep solid lines. */
+  strokeStyle?: StrokeStyle;
 }
 
 export interface LabelStyle {
@@ -57,6 +58,8 @@ export interface BaseElement {
   locked: boolean;
   hidden?: boolean;
   layerName?: string;
+  /** Elements sharing this id are selected and moved together. Groups do not nest. */
+  groupId?: string;
 }
 
 export interface ShapeElement extends BaseElement {

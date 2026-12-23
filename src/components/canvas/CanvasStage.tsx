@@ -23,6 +23,7 @@ import {
 } from '../../domain/geometry';
 import {
   deleteElements,
+  expandGroups,
   moveElements,
   replaceElement,
   resizeElements,
@@ -32,6 +33,7 @@ import {
   setLinearEndpoint,
   type SceneShapes,
 } from '../../domain/operations';
+import { guideLines, guideTargets, matchGuides, type GuideLine } from '../../domain/guides';
 import { recognizeStroke } from '../../domain/recognize';
 import { pyramidRowAt } from '../../domain/render';
 import { makeBinding, syncBindings } from '../../domain/bindings';
@@ -54,7 +56,16 @@ type Interaction =
   | { kind: 'none' }
   | { kind: 'pan'; clientStart: Point; vpStart: Viewport }
   | { kind: 'marquee'; start: Point; base: string[] }
-  | { kind: 'move'; start: Point; ids: string[]; originals: SceneShapes; started: boolean }
+  | {
+      kind: 'move';
+      start: Point;
+      ids: string[];
+      originals: SceneShapes;
+      started: boolean;
+      /** Box of the selection at drag start, and what it may line up with. */
+      box: Bounds | null;
+      targets: Bounds[];
+    }
   | {
       kind: 'resize';
       handle: Handle;
@@ -134,9 +145,11 @@ export function CanvasStage() {
   const ink = useStore((s) => s.penColor) ?? inkForTheme(theme);
   const width = useStore((s) => s.penWidth);
   const filled = useStore((s) => s.penFill);
+  const penDash = useStore((s) => s.penDash);
   const penStyle = (shape = false) => ({
     ...defaultStyle(ink),
     strokeWidth: width,
+    ...(penDash === 'solid' ? {} : { strokeStyle: penDash }),
     fill: shape && filled ? withAlpha(ink, 0.18) : 'transparent',
   });
   const t = useT();
@@ -159,6 +172,7 @@ export function CanvasStage() {
   const snappedRef = useRef(false);
   const [draft, setDraft] = useState<Element | null>(null);
   const [marquee, setMarquee] = useState<Bounds | null>(null);
+  const [guides, setGuides] = useState<GuideLine[]>([]);
   const [mode, setMode] = useState<StageMode>('idle');
   const [selectionCursor, setSelectionCursor] = useState('default');
   const cursor = stageCursor(tool, mode, selectionCursor, spaceHeld);
@@ -432,6 +446,8 @@ export function CanvasStage() {
     if (!state.doc || current.kind !== 'erase') return;
     const hit = hitTest(state.doc.elements, state.doc.order, world, worldTolerance(14));
     if (!hit || hit.locked || current.removed.includes(hit.id)) return;
+    // Only a pass that removes something is worth an undo step.
+    if (current.removed.length === 0) state.beginHistory();
     current.removed.push(hit.id);
     const shapes = { elements: state.doc.elements, order: state.doc.order };
     applyInteraction(deleteElements(shapes, [hit.id]));
@@ -465,6 +481,7 @@ export function CanvasStage() {
         snappedRef.current = false;
         updateDraft(null);
         setMarquee(null);
+        setGuides([]);
         interaction.current = { kind: 'none' };
         beginPinch(state.doc.appState.viewport);
         setMode('pan');
@@ -567,19 +584,20 @@ export function CanvasStage() {
 
       const hit = hitTest(state.doc.elements, state.doc.order, world, worldTolerance(6));
       if (hit) {
-        let ids: string[];
-        if (event.shiftKey) {
-          ids = state.selection.includes(hit.id) ? state.selection : [...state.selection, hit.id];
-        } else {
-          ids = state.selection.includes(hit.id) ? state.selection : [hit.id];
-        }
-        state.select(ids);
+        const originals = { elements: state.doc.elements, order: state.doc.order };
+        // An element already picked on its own (double-click, layer list) stays on its own.
+        const picked = state.selection.includes(hit.id)
+          ? state.selection
+          : expandGroups(originals, event.shiftKey ? [...state.selection, hit.id] : [hit.id]);
+        state.select(picked);
         interaction.current = {
           kind: 'move',
           start: world,
-          ids,
-          originals: { elements: state.doc.elements, order: state.doc.order },
+          ids: picked,
+          originals,
           started: false,
+          box: null,
+          targets: [],
         };
         setMode('move');
         return;
@@ -597,7 +615,6 @@ export function CanvasStage() {
     }
 
     if (state.tool === 'eraser') {
-      state.beginHistory();
       interaction.current = { kind: 'erase', removed: [] };
       setMode('draw');
       eraseAt(world);
@@ -723,7 +740,8 @@ export function CanvasStage() {
           hits.push(id);
         }
       }
-      state.select([...interactionState.base, ...hits]);
+      const shapesNow = { elements: state.doc.elements, order: state.doc.order };
+      state.select(expandGroups(shapesNow, [...new Set([...interactionState.base, ...hits])]));
       return;
     }
 
@@ -732,19 +750,54 @@ export function CanvasStage() {
         if (distance(interactionState.start, world) <= 1) return;
         state.beginHistory();
         interactionState.started = true;
+        if (state.smartGuides) {
+          const { viewport } = state.doc.appState;
+          interactionState.box = selectionBounds(interactionState.originals, interactionState.ids);
+          interactionState.targets = guideTargets(
+            interactionState.originals,
+            interactionState.ids,
+            {
+              x: -viewport.x / viewport.zoom,
+              y: -viewport.y / viewport.zoom,
+              w: state.canvasSize.w / viewport.zoom,
+              h: state.canvasSize.h / viewport.zoom,
+            },
+          );
+        }
       }
       let dx = world.x - interactionState.start.x;
       let dy = world.y - interactionState.start.y;
-      if (event.shiftKey) {
-        if (Math.abs(dx) > Math.abs(dy)) dy = 0;
-        else dx = 0;
-      }
+      const lock = !event.shiftKey ? null : Math.abs(dx) > Math.abs(dy) ? 'y' : 'x';
+      if (lock === 'y') dy = 0;
+      if (lock === 'x') dx = 0;
+      // A neighbour's edge or centre wins over the grid, separately on each axis.
+      const { box: startBox, targets } = interactionState;
+      const match =
+        startBox && targets.length > 0 && !event.altKey
+          ? matchGuides(
+              { ...startBox, x: startBox.x + dx, y: startBox.y + dy },
+              targets,
+              6 / state.doc.appState.viewport.zoom,
+            )
+          : { dx: null, dy: null };
+      const guideX = lock === 'x' ? null : match.dx;
+      const guideY = lock === 'y' ? null : match.dy;
       const firstId = interactionState.ids[0];
       const firstEl = firstId ? interactionState.originals.elements[firstId] : null;
       if (state.doc.appState.snap && firstEl && !event.altKey) {
-        dx = snapTo(firstEl.x + dx, 8) - firstEl.x;
-        dy = snapTo(firstEl.y + dy, 8) - firstEl.y;
+        if (guideX === null && lock !== 'x') dx = snapTo(firstEl.x + dx, 8) - firstEl.x;
+        if (guideY === null && lock !== 'y') dy = snapTo(firstEl.y + dy, 8) - firstEl.y;
       }
+      dx += guideX ?? 0;
+      dy += guideY ?? 0;
+      const lines =
+        startBox && (guideX !== null || guideY !== null)
+          ? guideLines({ ...startBox, x: startBox.x + dx, y: startBox.y + dy }, targets, {
+              x: guideX !== null,
+              y: guideY !== null,
+            })
+          : [];
+      setGuides((previous) => (previous.length || lines.length ? lines : previous));
       const moved = moveElements(interactionState.originals, interactionState.ids, dx, dy);
       applyInteraction(moved);
       return;
@@ -1002,17 +1055,30 @@ export function CanvasStage() {
       }
     } else if (interactionState.kind === 'connect') {
       const target = hitBindableAt(world, [interactionState.sourceId]);
-      const end = snapPoint(world);
-      const arrow = createLinear('arrow', interactionState.start, end, penStyle()) as LinearElement;
-      arrow.startBinding = makeBinding(interactionState.sourceId);
-      arrow.endBinding = target ? makeBinding(target.id) : undefined;
-      state.addElementsCommit([arrow], { select: true });
+      if (!target && distance(interactionState.start, world) <= worldTolerance(14)) {
+        // A click near an edge lands on a connect dot. Without a drag it means "select
+        // this shape", not "leave an invisible, zero-length arrow here".
+        const shapes = state.doc && { elements: state.doc.elements, order: state.doc.order };
+        if (shapes) state.select(expandGroups(shapes, [interactionState.sourceId]));
+      } else {
+        const end = snapPoint(world);
+        const arrow = createLinear(
+          'arrow',
+          interactionState.start,
+          end,
+          penStyle(),
+        ) as LinearElement;
+        arrow.startBinding = makeBinding(interactionState.sourceId);
+        arrow.endBinding = target ? makeBinding(target.id) : undefined;
+        state.addElementsCommit([arrow], { select: true });
+      }
       updateDraft(null);
     }
 
     interaction.current = { kind: 'none' };
     setMode('idle');
     setMarquee(null);
+    setGuides([]);
     updateDraft(null);
     setSelectionCursor('default');
     if (stageRef.current?.hasPointerCapture(event.pointerId)) {
@@ -1165,7 +1231,8 @@ export function CanvasStage() {
           const hit = hitTest(doc.elements, doc.order, world, 6 / vp.zoom);
           const state = useStore.getState();
           if (hit) {
-            if (!state.selection.includes(hit.id)) state.select([hit.id]);
+            if (!state.selection.includes(hit.id))
+              state.select(expandGroups({ elements: doc.elements, order: doc.order }, [hit.id]));
           } else {
             state.clearSelection();
           }
@@ -1202,6 +1269,7 @@ export function CanvasStage() {
           endpoints={endpoints}
           connectBounds={connectBounds}
           marquee={marquee}
+          guides={guides}
         />
 
         {pyramidStepper ? (

@@ -9,14 +9,12 @@ import {
   rotatePoint,
   type Handle,
 } from './geometry';
-import { syncBindings } from './bindings';
 import {
   isLinear,
   isShape,
   LIMITS,
   type Bounds,
   type Element,
-  type SceneDoc,
   type ShapeElement,
   type Style,
   type TextElement,
@@ -30,14 +28,6 @@ export interface SceneShapes {
 /** Font sizes a text element may reach; mirrors the inspector's clamp. */
 const MIN_TEXT_FONT = 6;
 const MAX_TEXT_FONT = 200;
-
-export function shapesOf(doc: SceneDoc): SceneShapes {
-  return { elements: doc.elements, order: doc.order };
-}
-
-export function withShapes(doc: SceneDoc, shapes: SceneShapes): SceneDoc {
-  return { ...doc, elements: shapes.elements, order: shapes.order };
-}
 
 export function addElements(shapes: SceneShapes, els: Element[]): SceneShapes {
   if (els.length === 0) return shapes;
@@ -111,11 +101,17 @@ export function duplicateElements(
     if (shapes.elements[id]) idMap.set(id, createId('copy'));
   }
   const copies: Element[] = [];
+  const groupMap = new Map<string, string>();
   for (const id of ids) {
     const el = shapes.elements[id];
     if (!el) continue;
     const newId = idMap.get(id)!;
     const copy: Element = { ...structuredClone(el), id: newId, x: el.x + offset, y: el.y + offset };
+    if (copy.groupId) {
+      // A copied group is a group of its own, not an extension of the original.
+      if (!groupMap.has(copy.groupId)) groupMap.set(copy.groupId, createId('group'));
+      copy.groupId = groupMap.get(copy.groupId);
+    }
     if (isLinear(copy)) {
       copy.startBinding = copy.startBinding
         ? {
@@ -148,14 +144,22 @@ export function moveElements(
   const idSet = new Set(ids);
   const elements = { ...shapes.elements };
   let changed = false;
+  // Dragging a connector on its own pulls it off its shapes. Moving it together with a
+  // shape it is attached to must keep it attached, or moving a diagram would break it.
+  const travels = (binding?: { elementId: string }) => {
+    const target = binding && shapes.elements[binding.elementId];
+    return Boolean(target && idSet.has(target.id) && !target.locked);
+  };
   for (const id of shapes.order) {
     if (!idSet.has(id)) continue;
     const el = elements[id];
     if (!el || el.locked) continue;
-    elements[id] = { ...el, x: el.x + dx, y: el.y + dy };
-    if (isLinear(elements[id]!)) {
-      elements[id] = { ...elements[id]!, startBinding: undefined, endBinding: undefined };
+    const moved: Element = { ...el, x: el.x + dx, y: el.y + dy };
+    if (isLinear(moved) && !travels(moved.startBinding) && !travels(moved.endBinding)) {
+      moved.startBinding = undefined;
+      moved.endBinding = undefined;
     }
+    elements[id] = moved;
     changed = true;
   }
   return changed ? { elements, order: shapes.order } : shapes;
@@ -367,6 +371,49 @@ export function sendBackward(shapes: SceneShapes, ids: string[]): SceneShapes {
   return { elements: shapes.elements, order };
 }
 
+/** Adds the rest of every group touched by `ids`, keeping the given order first. */
+export function expandGroups(shapes: SceneShapes, ids: string[]): string[] {
+  const groups = new Set<string>();
+  for (const id of ids) {
+    const group = shapes.elements[id]?.groupId;
+    if (group) groups.add(group);
+  }
+  if (groups.size === 0) return ids;
+  const out = new Set(ids);
+  for (const id of shapes.order) {
+    const el = shapes.elements[id];
+    if (el?.groupId && groups.has(el.groupId) && !el.hidden) out.add(id);
+  }
+  return [...out];
+}
+
+/** Puts the elements in one new group. Groups are flat, so existing ones are merged. */
+export function groupElements(shapes: SceneShapes, ids: string[]): SceneShapes {
+  const members = ids.filter((id) => shapes.elements[id]);
+  if (members.length < 2) return shapes;
+  const groupId = createId('group');
+  return patchElements(shapes, members, (el) => ({ ...el, groupId }));
+}
+
+export function ungroupElements(shapes: SceneShapes, ids: string[]): SceneShapes {
+  const members = expandGroups(shapes, ids).filter((id) => shapes.elements[id]?.groupId);
+  if (members.length === 0) return shapes;
+  return patchElements(shapes, members, (el) => {
+    const copy = { ...el };
+    delete copy.groupId;
+    return copy;
+  });
+}
+
+export type GroupState = 'none' | 'group' | 'mixed';
+
+/** `group` when the selection is exactly one group, `mixed` when it can still be grouped. */
+export function groupStateOf(elements: Record<string, Element>, ids: string[]): GroupState {
+  if (ids.length < 2) return 'none';
+  const first = elements[ids[0]!]?.groupId;
+  return first && ids.every((id) => elements[id]?.groupId === first) ? 'group' : 'mixed';
+}
+
 export function toggleLock(shapes: SceneShapes, id: string): SceneShapes {
   const el = shapes.elements[id];
   if (!el) return shapes;
@@ -414,12 +461,6 @@ export function updateShapeLabel(shapes: SceneShapes, id: string, text: string):
     });
   }
   return shapes;
-}
-
-export function syncDocumentBindings(doc: SceneDoc): SceneDoc {
-  const elements = syncBindings(doc);
-  if (elements === doc.elements) return doc;
-  return { ...doc, elements };
 }
 
 export function selectionBounds(shapes: SceneShapes, ids: string[]): Bounds | null {
@@ -492,10 +533,6 @@ export function rotateElements(
     changed = true;
   }
   return changed ? next : shapes;
-}
-
-export function centerOfElement(el: Element): { x: number; y: number } {
-  return elementCenter(el);
 }
 
 export type Alignment =

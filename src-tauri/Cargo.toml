@@ -1,6 +1,6 @@
 [package]
 name = "drawizz"
-version = "1.5.10"
+version = "1.6.1"
 description = "Drawizz — a local-first whiteboard for Windows"
 authors = ["Drawizz"]
 edition = "2021"

@@ -45,7 +45,6 @@ interface Counters {
   images: number;
   missingImages: number;
   unsupported: number;
-  dashed: number;
   patternFill: number;
   multiSegment: number;
   contrast: number;
@@ -163,7 +162,6 @@ function styleOf(raw: Raw, theme: Theme, counters: Counters): Style {
   }
 
   const strokeStyle = str(raw.strokeStyle);
-  if (strokeStyle === 'dashed' || strokeStyle === 'dotted') counters.dashed++;
 
   const fillStyle = str(raw.fillStyle);
   if (fill !== 'transparent' && fillStyle && fillStyle !== 'solid') counters.patternFill++;
@@ -174,6 +172,7 @@ function styleOf(raw: Raw, theme: Theme, counters: Counters): Style {
     strokeWidth: clamp(num(raw.strokeWidth, 2), 0.5, 8),
     roughness: Math.round(num(raw.roughness, 1)) === 0 ? 'clean' : 'sketch',
     opacity: clamp(num(raw.opacity, 100) / 100, 0.05, 1),
+    ...(strokeStyle === 'dashed' || strokeStyle === 'dotted' ? { strokeStyle } : {}),
   };
 }
 
@@ -340,7 +339,6 @@ export function convertExcalidraw(
     images: 0,
     missingImages: 0,
     unsupported: 0,
-    dashed: 0,
     patternFill: 0,
     multiSegment: 0,
     contrast: 0,
@@ -376,7 +374,19 @@ export function convertExcalidraw(
   const labels: Array<{ containerId: string; raw: Raw }> = [];
   const bindings: Array<{ elementId: string; which: 'start' | 'end'; raw: Raw }> = [];
 
-  const push = (rawId: string, el: Element) => {
+  const groups = new Map<string, string>();
+  const groupOf = (raw: Raw): string | undefined => {
+    // Excalidraw nests groups, innermost first. Drawizz groups are flat, so keep the outermost.
+    const outer = Array.isArray(raw.groupIds) ? str(raw.groupIds[raw.groupIds.length - 1]) : '';
+    if (!outer) return undefined;
+    if (!groups.has(outer)) groups.set(outer, createId('group'));
+    return groups.get(outer);
+  };
+
+  const push = (raw: Raw, el: Element) => {
+    const rawId = str(raw.id);
+    const groupId = groupOf(raw);
+    if (groupId) el.groupId = groupId;
     elements[el.id] = el;
     order.push(el.id);
     created.set(rawId, el);
@@ -396,11 +406,11 @@ export function convertExcalidraw(
       }
       const image = buildImage(raw, styleOf(raw, theme, counters), files);
       if (image) {
-        push(rawId, image);
+        push(raw, image);
         counters.images++;
       } else {
         // Keep the box (and therefore the user's strokes on top of it) in place.
-        push(rawId, buildMissingImage(raw, styleOf(raw, theme, counters)));
+        push(raw, buildMissingImage(raw, styleOf(raw, theme, counters)));
         counters.missingImages++;
       }
       continue;
@@ -426,7 +436,7 @@ export function convertExcalidraw(
         continue;
       }
       const el = buildText(raw, styleOf(raw, theme, counters));
-      if (el) push(rawId, el);
+      if (el) push(raw, el);
       else counters.unsupported++;
       continue;
     }
@@ -439,7 +449,7 @@ export function convertExcalidraw(
     const style = styleOf(raw, theme, counters);
     if (SHAPES.has(type)) {
       const shape = buildShape(raw, type as 'rectangle' | 'ellipse' | 'diamond', style);
-      if (shape) push(rawId, shape);
+      if (shape) push(raw, shape);
     } else if (LINEAR.has(type)) {
       const linear = buildLinear(raw, type as 'arrow' | 'line', style);
       if (!linear) {
@@ -453,10 +463,10 @@ export function convertExcalidraw(
         if (startBinding) bindings.push({ elementId: linear.id, which: 'start', raw: startBinding });
         if (endBinding) bindings.push({ elementId: linear.id, which: 'end', raw: endBinding });
       }
-      push(rawId, linear);
+      push(raw, linear);
     } else if (type === 'freedraw') {
       const stroke = buildFreehand(raw, style);
-      if (stroke) push(rawId, stroke);
+      if (stroke) push(raw, stroke);
     }
   }
 
@@ -528,7 +538,6 @@ export function convertExcalidraw(
   if (counters.unsupported > 0) {
     warnings.push(t('excalidraw.skippedUnsupported', { count: counters.unsupported }));
   }
-  if (counters.dashed > 0) warnings.push(t('excalidraw.dashed', { count: counters.dashed }));
   if (counters.patternFill > 0) {
     warnings.push(t('excalidraw.patternFill', { count: counters.patternFill }));
   }

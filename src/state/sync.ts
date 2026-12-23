@@ -74,9 +74,14 @@ export async function buildSyncBundle(): Promise<SyncBundle> {
  */
 function reidElements(elements: Element[]): Element[] {
   const map = new Map<string, string>();
-  for (const el of elements) map.set(el.id, createId(el.type[0] ?? 'el'));
+  const groups = new Map<string, string>();
+  for (const el of elements) {
+    map.set(el.id, createId(el.type[0] ?? 'el'));
+    if (el.groupId && !groups.has(el.groupId)) groups.set(el.groupId, createId('group'));
+  }
   return elements.map((el) => {
     const next = { ...el, id: map.get(el.id) ?? el.id } as Element;
+    if (next.groupId) next.groupId = groups.get(next.groupId);
     if (next.type === 'arrow' || next.type === 'line') {
       const linear = next as typeof next & {
         startBinding?: { elementId: string };

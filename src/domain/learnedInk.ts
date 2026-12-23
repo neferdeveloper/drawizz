@@ -173,20 +173,3 @@ export function forgetRules(): number {
   write([]);
   return count;
 }
-
-/** Forgets one symbol, for correcting a bad lesson. */
-export function forgetRule(latex: string): number {
-  const entries = learnedEntries().filter((entry) => entry.latex !== latex.trim());
-  write(entries);
-  return entries.length;
-}
-
-/** A short human description of a learned rule, so the user can see what was learned. */
-export function describeRule(entry: LearnedEntry): string {
-  const parts: string[] = [];
-  if (entry.features.closed > 0.5) parts.push('kapalı');
-  if (entry.features.strokes > 1.5) parts.push(`${Math.round(entry.features.strokes)} hamle`);
-  if (entry.features.hor > 0.5) parts.push('yatay');
-  else if (entry.features.ver > 0.5) parts.push('dikey');
-  return parts.length > 0 ? parts.join(', ') : 'tek çizgi';
-}

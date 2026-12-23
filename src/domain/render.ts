@@ -1,5 +1,5 @@
 import { elementCenter, linearPoints, polygonVertices, rotatePoint, starVertices } from './geometry';
-import { type Element, type FontFamily, type Point, type ShapeElement, type TextElement } from './types';
+import { type Element, type FontFamily, type Point, type ShapeElement, type Style, type TextElement } from './types';
 
 export const SANS_STACK = "'Inter Variable', 'Inter', 'Segoe UI', system-ui, sans-serif";
 export const SERIF_STACK =
@@ -36,9 +36,6 @@ export const PYRAMID_COLORS = [
   '#ff7a6b',
   '#9bc53d',
 ] as const;
-
-export const PYRAMID_MAX_ROWS = 8;
-export const PYRAMID_MIN_ROWS = 2;
 
 export interface PyramidRow {
   d: string;
@@ -238,10 +235,6 @@ export function polylinePoints(el: Extract<Element, { type: 'arrow' | 'line' }>)
     .join(' ');
 }
 
-export interface ArrowHead {
-  points: string;
-}
-
 export function arrowheadPoints(
   el: Extract<Element, { type: 'arrow' | 'line' }>,
   at: 'start' | 'end',
@@ -264,6 +257,13 @@ export function arrowheadPoints(
   return `${tip.x.toFixed(2)},${tip.y.toFixed(2)} ${a.x.toFixed(2)},${a.y.toFixed(2)} ${b.x.toFixed(2)},${b.y.toFixed(2)}`;
 }
 
+/** Dash pattern for a stroke, or null for a solid one. Dots rely on round line caps. */
+export function strokeDash(style: Style, width = style.strokeWidth): [number, number] | null {
+  if (style.strokeStyle === 'dashed') return [width * 2 + 6, width * 2 + 5];
+  if (style.strokeStyle === 'dotted') return [0.1, width * 2 + 3];
+  return null;
+}
+
 export function textAnchorFor(align: 'left' | 'center' | 'right'): 'start' | 'middle' | 'end' {
   return align === 'center' ? 'middle' : align === 'right' ? 'end' : 'start';
 }
@@ -272,21 +272,6 @@ export function textX(el: TextElement): number {
   if (el.align === 'center') return el.x + el.w / 2;
   if (el.align === 'right') return el.x + el.w;
   return el.x;
-}
-
-export function shapeLabelPosition(el: ShapeElement): {
-  x: number;
-  y: number;
-  anchor: 'start' | 'middle' | 'end';
-} {
-  const label = el.label;
-  const align = label?.align ?? 'center';
-  const x = align === 'center' ? el.x + el.w / 2 : align === 'right' ? el.x + el.w - 12 : el.x + 12;
-  const lines = label ? label.text.split('\n').length : 1;
-  const fontSize = label?.fontSize ?? 16;
-  const lineHeight = fontSize * 1.25;
-  const y = el.y + el.h / 2 - ((lines - 1) * lineHeight) / 2 + fontSize * 0.35;
-  return { x, y, anchor: textAnchorFor(align) };
 }
 
 /**

@@ -8,10 +8,6 @@ const dictionaries = { en, tr } as const;
 
 let activeLang: Lang = 'en';
 
-export function isLang(value: unknown): value is Lang {
-  return value === 'en' || value === 'tr';
-}
-
 export function setActiveLang(lang: Lang): void {
   activeLang = lang;
   if (typeof document !== 'undefined') {
@@ -41,10 +37,6 @@ export function countLabel(lang: Lang, base: 'board' | 'element', count: number)
 /** Translate using the currently active language. Safe for non-React modules. */
 export function t(key: MessageKey, params?: MessageParams): string {
   return translate(activeLang, key, params);
-}
-
-export function tc(base: 'board' | 'element', count: number): string {
-  return countLabel(activeLang, base, count);
 }
 
 export type { MessageKey };

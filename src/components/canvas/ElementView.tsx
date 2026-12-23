@@ -8,6 +8,7 @@ import {
   SANS_STACK,
   shapeLabelLayout,
   shapePath,
+  strokeDash,
   textAnchorFor,
   textX,
 } from '../../domain/render';
@@ -58,6 +59,8 @@ function LabelLines({
 
 export function ElementView({ el, preview = false }: { el: Element; preview?: boolean }) {
   const opacity = preview ? 0.72 : el.style.opacity;
+  const dash = strokeDash(el.style)?.join(' ');
+  const cap = dash ? 'round' : undefined;
 
   if (el.type === 'pyramid') {
     const rows = pyramidRows(el);
@@ -76,6 +79,8 @@ export function ElementView({ el, preview = false }: { el: Element; preview?: bo
             stroke={el.style.stroke}
             strokeWidth={el.style.strokeWidth}
             strokeLinejoin="round"
+            strokeDasharray={dash}
+            strokeLinecap={cap}
           />
         ))}
         {rows.map((row) =>
@@ -129,9 +134,11 @@ export function ElementView({ el, preview = false }: { el: Element; preview?: bo
               strokeWidth={strokeW}
               strokeLinecap="round"
               strokeLinejoin="round"
+              strokeDasharray={dash}
             />
+            {/* A second, offset pass would fill the gaps of a dashed outline. */}
             <path
-              d={outline![1]!}
+              d={dash ? '' : outline![1]!}
               fill="none"
               stroke={el.style.stroke}
               strokeWidth={Math.max(0.6, strokeW * 0.6)}
@@ -147,6 +154,8 @@ export function ElementView({ el, preview = false }: { el: Element; preview?: bo
             stroke={el.style.stroke}
             strokeWidth={strokeW}
             strokeLinejoin="round"
+            strokeDasharray={dash}
+            strokeLinecap={cap}
           />
         )}
         {layout ? (
@@ -237,6 +246,7 @@ export function ElementView({ el, preview = false }: { el: Element; preview?: bo
         strokeWidth={el.style.strokeWidth}
         strokeLinecap="round"
         strokeLinejoin="round"
+        strokeDasharray={dash}
         opacity={opacity}
       />
     );
@@ -254,6 +264,7 @@ export function ElementView({ el, preview = false }: { el: Element; preview?: bo
           strokeWidth={el.style.strokeWidth}
           strokeLinecap="round"
           strokeLinejoin="round"
+          strokeDasharray={dash}
         />
         {el.arrowhead === 'end' || el.arrowhead === 'both' ? (
           <polygon points={arrowheadPoints(el, 'end')} fill={el.style.stroke} />

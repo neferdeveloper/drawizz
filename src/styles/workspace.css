@@ -737,10 +737,6 @@
   height: 31px;
   border-radius: 8px;
 }
-.selection-tools .icon-btn-danger:hover {
-  color: var(--danger);
-  background: var(--danger-soft);
-}
 .selection-kind {
   white-space: nowrap;
   overflow: hidden;

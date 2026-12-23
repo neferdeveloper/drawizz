@@ -349,7 +349,7 @@ describe('convertExcalidraw', () => {
     expect(result.warnings.join(' ')).toContain('deleted image');
   });
 
-  it('warns about dashed strokes and patterned fills', () => {
+  it('keeps dashed strokes and warns about patterned fills', () => {
     const result = convertExcalidraw(
       sceneOf([
         shape('r1', 'rectangle', 0, 0, 100, 100, {
@@ -363,8 +363,26 @@ describe('convertExcalidraw', () => {
     );
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.warnings.join(' ')).toContain('dashed');
+    expect(result.doc.elements[result.doc.order[0]!]!.style.strokeStyle).toBe('dashed');
     expect(result.warnings.join(' ')).toContain('patterned');
+  });
+
+  it('keeps the outermost Excalidraw group', () => {
+    const result = convertExcalidraw(
+      sceneOf([
+        shape('r1', 'rectangle', 0, 0, 50, 50, { groupIds: ['inner', 'outer'] }),
+        shape('r2', 'rectangle', 80, 0, 50, 50, { groupIds: ['outer'] }),
+        shape('r3', 'rectangle', 160, 0, 50, 50, { groupIds: [] }),
+      ]),
+      'Groups',
+      'light',
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const [a, b, c] = result.doc.order.map((id) => result.doc.elements[id]!.groupId);
+    expect(a).toBeTruthy();
+    expect(b).toBe(a);
+    expect(c).toBeUndefined();
   });
 
   it('adjusts near-black strokes for the dark theme', () => {
@@ -495,7 +513,7 @@ describe('Excalidraw import through the file parser', () => {
     }
 
     const warnings = parsed.result.warnings.join(' ');
-    expect(warnings).toContain('dashed');
+    expect(doc.order.some((id) => doc.elements[id]!.style.strokeStyle)).toBe(true);
     expect(warnings).toContain('patterned');
   });
 });

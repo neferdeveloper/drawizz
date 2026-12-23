@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Drawizz",
-  "version": "1.5.10",
+  "version": "1.6.1",
   "identifier": "com.drawizz.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",

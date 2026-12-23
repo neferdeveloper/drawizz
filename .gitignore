@@ -27,3 +27,8 @@ screenshots/*.tmp.png
 Thumbs.db
 
 /public/licenses/third-party.txt
+
+# İmza dosyaları asla depoya girmez.
+*.keystore
+*.jks
+keystore.properties

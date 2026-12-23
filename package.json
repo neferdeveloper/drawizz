@@ -1,7 +1,7 @@
 {
   "name": "drawizz",
   "private": true,
-  "version": "1.5.10",
+  "version": "1.6.1",
   "description": "Drawizz — a local-first whiteboard for Windows",
   "type": "module",
   "license": "MIT",

@@ -28,7 +28,6 @@ import { TransferDialog } from './components/chrome/TransferDialog';
 import { CommandPalette } from './components/chrome/CommandPalette';
 import { LoadingShell } from './components/chrome/LoadingShell';
 import { FileDropOverlay } from './components/chrome/FileDropOverlay';
-import { Logo } from './components/ui/Logo';
 
 function Dialogs() {
   const dialog = useStore((s) => s.dialog);
@@ -193,13 +192,5 @@ export default function App() {
       <Toasts />
       <Announcer />
     </div>
-  );
-}
-
-export function BrandMark() {
-  return (
-    <span className="brand-mark">
-      <Logo size={22} />
-    </span>
   );
 }

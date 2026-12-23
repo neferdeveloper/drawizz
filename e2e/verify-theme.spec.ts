@@ -17,7 +17,7 @@ test('theme + assets check', async ({ page }) => {
 
   // icon assets load
   const icons = await page.evaluate(async () => {
-    const list = ['/icons/favicon-32.png', '/icons/favicon-192.png', '/manifest.webmanifest', '/favicon.svg', '/brand/icon-light.png'];
+    const list = ['/icons/favicon-32.png', '/icons/favicon-192.png', '/manifest.webmanifest', '/favicon.svg'];
     const out: Record<string, number> = {};
     for (const url of list) {
       const r = await fetch(url);

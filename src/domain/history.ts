@@ -67,11 +67,3 @@ export function redoHistory(
     },
   };
 }
-
-export function canUndo(history: History): boolean {
-  return history.past.length > 0;
-}
-
-export function canRedo(history: History): boolean {
-  return history.future.length > 0;
-}

@@ -35,15 +35,6 @@ export function makeBinding(elementId: string, gap = 8): Binding {
   return { elementId, anchor: 'auto', gap };
 }
 
-export function resolvedLinear(el: LinearElement, doc: SceneDoc): Point[] {
-  const pts = linearPoints(el);
-  const first = pts[0] ?? { x: el.x, y: el.y };
-  const last = pts[pts.length - 1] ?? first;
-  const start = el.startBinding ? resolveBindingPoint(doc, el.startBinding, last) : first;
-  const end = el.endBinding ? resolveBindingPoint(doc, el.endBinding, start ?? first) : last;
-  return [start ?? first, end ?? last];
-}
-
 /**
  * Recomputes every bound connector so it tracks moved/resized targets.
  * Returns a new elements record only when something actually changed.
@@ -128,11 +119,4 @@ export function findBoundConnectors(doc: SceneDoc, elementId: string): LinearEle
     }
   }
   return out;
-}
-
-export function connectorLabelPoint(el: LinearElement, doc: SceneDoc): Point {
-  const [a, b] = resolvedLinear(el, doc);
-  const start = a ?? { x: el.x, y: el.y };
-  const end = b ?? start;
-  return { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
 }

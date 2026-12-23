@@ -36,7 +36,7 @@ export default tseslint.config(
     },
   },
   {
-    // Playwright specs report through the console by design; a diag spec that cannot
+    // Playwright specs report through the console by design; a spec that cannot
     // log its measurements has no reason to exist.
     files: ['e2e/**/*.ts', 'scripts/**/*.mjs'],
     rules: {

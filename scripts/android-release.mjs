@@ -26,7 +26,7 @@ export function packageNativeLibraries(options) {
     copyFileSync(join(tauriDir, 'target', target, 'release', name), dest);
   }
   execFileSync(
-    'gradlew.bat',
+    '.\\gradlew.bat',
     [
       ':app:assembleUniversalRelease',
       '-x',

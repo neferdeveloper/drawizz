@@ -36,7 +36,6 @@
 
   --r-sm: 8px;
   --r-md: 11px;
-  --r-lg: 15px;
   --r-xl: 20px;
 
   --font-ui:
@@ -45,14 +44,11 @@
   --font-display: 'Sora Variable', 'Inter Variable', 'Segoe UI Variable Display', 'Segoe UI',
     system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', 'Cascadia Code', 'Consolas', ui-monospace, monospace;
-  --font-serif: 'Source Serif 4 Variable', 'Source Serif 4', Georgia, serif;
-  --font-hand: 'Caveat Variable', 'Caveat', 'Segoe Print', cursive;
 
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --dur-fast: 120ms;
   --dur: 180ms;
-  --dur-slow: 280ms;
 
   --topbar-h: 56px;
   --rail-w: 58px;

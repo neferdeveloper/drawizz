@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
   Copy,
+  Group,
   Lock,
   LockOpen,
   PencilLine,
   ScanSearch,
   Trash2,
+  Ungroup,
   Check,
   MousePointer2,
   X,
@@ -16,10 +18,12 @@ import { useT } from '../../i18n/useT';
 import { useStore } from '../../state/store';
 import { IconButton } from '../ui/IconButton';
 import { elementTypeLabel } from '../../utils/format';
+import { groupStateOf } from '../../domain/operations';
 
 export function SelectionActions({ bounds, vp }: { bounds: Bounds; vp: Viewport }) {
   const selection = useStore((s) => s.selection);
   const el = useStore((s) => s.doc?.elements[selection[0]!]);
+  const grouped = useStore((s) => groupStateOf(s.doc?.elements ?? {}, s.selection));
   const canvas = useStore((s) => s.canvasSize);
   const rail = useStore((s) => s.railMode);
   const focus = useStore((s) => s.focusMode);
@@ -64,6 +68,17 @@ export function SelectionActions({ bounds, vp }: { bounds: Bounds; vp: Viewport 
         <IconButton label={t('motion.duplicate')} onClick={() => state().duplicateSelection()}>
           <Copy size={16} />
         </IconButton>
+        {grouped !== 'none' && (
+          <IconButton
+            label={t(grouped === 'group' ? 'group.ungroup' : 'group.group')}
+            active={grouped === 'group'}
+            onClick={() =>
+              grouped === 'group' ? state().ungroupSelection() : state().groupSelection()
+            }
+          >
+            {grouped === 'group' ? <Ungroup size={16} /> : <Group size={16} />}
+          </IconButton>
+        )}
         <IconButton
           label={t(el.locked ? 'motion.unlock' : 'motion.lock')}
           active={el.locked}
