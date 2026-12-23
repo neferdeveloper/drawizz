@@ -27,4 +27,8 @@ Bu liste bilgilendirme amaçlıdır ve hukuki tavsiye değildir. Bağımlılık 
 
 ## Arayüz lisansları
 
-`npm run build` öncesinde kilit dosyasındaki kurulu üretim bağımlılıklarının lisansları `public/licenses/third-party.txt` dosyasında toplanır. Fontsource yazı tipleri ve React dahil olmak üzere bu metinlere Yardım penceresinden çevrimdışı erişilebilir. Rust ve platform bağımlılıkları bu npm taramasının kapsamı dışındadır.
+`npm run build` öncesinde kilit dosyasındaki kurulu üretim bağımlılıklarının lisansları `public/licenses/third-party.txt` dosyasında toplanır. Fontsource yazı tipleri ve React dahil olmak üzere bu metinlere Yardım penceresinden çevrimdışı erişilebilir.
+
+## Rust lisansları
+
+Windows ve Android sürümlerine derlenen Rust paketlerinin listesi, kaynak adresleri ve lisans metinleri [`public/licenses/rust-third-party.txt`](public/licenses/rust-third-party.txt) dosyasındadır. MPL-2.0 lisanslı paketler (`cssparser`, `selectors` ve benzerleri) değiştirilmeden kullanılır.
