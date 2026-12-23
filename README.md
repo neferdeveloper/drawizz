@@ -1,9 +1,16 @@
 # Drawizz
 
+![Drawizz: açık ve koyu temada bağlı şekiller](docs/kapak.webp)
+
 Yerel öncelikli, hesap gerektirmeyen bir çizim tahtası: Windows masaüstü (Tauri) ve Android tablet için.
 Hiçbir bulut, üyelik veya telemetri yoktur; tahtalarınız cihazınızda kalır.
 
-![Drawizz koyu tema](screenshots/01-dark-sample.png)
+## Ekranlar
+
+<p>
+  <img src="docs/ekran-1.webp" width="49%" alt="Drawizz: açık ve koyu temada bağlı şekiller 1" />
+  <img src="docs/ekran-2.webp" width="49%" alt="Drawizz: açık ve koyu temada bağlı şekiller 2" />
+</p>
 
 ## Özellikler
 
