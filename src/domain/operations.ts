@@ -522,6 +522,22 @@ export function rotateElements(
   for (const id of ids) {
     const el = next.elements[id];
     if (!el) continue;
+    if (isLinear(el)) {
+      // A connector is drawn from its points alone, so the points are what has to turn.
+      const points = linearPoints(el).map((p) => rotatePoint(p, center, turn));
+      const x = Math.min(...points.map((p) => p.x));
+      const y = Math.min(...points.map((p) => p.y));
+      next = replaceElement(next, {
+        ...el,
+        x,
+        y,
+        w: Math.max(...points.map((p) => p.x)) - x,
+        h: Math.max(...points.map((p) => p.y)) - y,
+        points: points.map((p) => ({ x: p.x - x, y: p.y - y })),
+      });
+      changed = true;
+      continue;
+    }
     const own = elementCenter(el);
     const moved = rotatePoint(own, center, turn);
     next = replaceElement(next, {

@@ -1,4 +1,5 @@
 import { QuickInsert } from './QuickInsert';
+import { PenColor } from './PenColor';
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import {
   ArrowUpRight,
@@ -158,6 +159,12 @@ export function Toolbar() {
       ))}
       <div className="rail-group">
         <div className="rail-divider" aria-hidden="true" />
+        <PenColor
+          className="tool-btn pen-color"
+          side={railMode === 'top' ? 'below' : railMode === 'bottom' ? 'above' : 'right'}
+        >
+          {null}
+        </PenColor>
         <QuickInsert />
       </div>
     </nav>

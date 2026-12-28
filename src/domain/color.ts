@@ -132,10 +132,10 @@ export function parseRgba(value: string): { r: number; g: number; b: number; a: 
  */
 export function documentFill(value: string): string {
   const parsed = parseRgba(value);
-  if (!parsed || parsed.a >= 1) return value;
-  if (parsed.a <= 0) return value;
-  if (parsed.a >= 0.34) return value; // Already strong enough to read on white.
-  // Roughly triple the wash, with a floor that guarantees a visible tint.
+  if (!parsed || parsed.a <= 0) return value;
+  if (parsed.a >= 0.6) return value; // Already strong enough to read on white.
+  // Roughly triple the wash, with a floor that guarantees a visible tint. The ceiling is
+  // where fills start being left alone, so a stronger fill never comes out paler.
   const boosted = Math.min(0.6, Math.max(0.3, parsed.a * 3));
   return `rgba(${Math.round(parsed.r)}, ${Math.round(parsed.g)}, ${Math.round(parsed.b)}, ${+boosted.toFixed(2)})`;
 }

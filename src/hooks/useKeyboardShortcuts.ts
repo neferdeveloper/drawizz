@@ -160,6 +160,11 @@ export function useKeyboardShortcuts(): void {
         state.toggleFocus();
         return;
       }
+      if (lower === 'w' && !event.altKey && !event.repeat) {
+        event.preventDefault();
+        state.toggleWhiteBoard();
+        return;
+      }
       if (event.shiftKey && event.code === 'Digit1' && state.selection.length) {
         event.preventDefault();
         state.zoomToSelection('smooth');
@@ -247,6 +252,7 @@ export function useKeyboardShortcuts(): void {
       // a blocked image write costs the user nothing.
       void state.copySelectionImage({ silent: true });
     };
+
 
     const onCopy = (event: ClipboardEvent) => {
       const state = useStore.getState();

@@ -14,6 +14,8 @@ Hiçbir bulut, üyelik veya telemetri yoktur; tahtalarınız cihazınızda kalı
 
 ## Özellikler
 
+- **1.8.0:** Beyaz tahta görünümü, kalem renkleri, ok uçları, çoklu seçim ve tablet dokunma etkileşimleri geliştirildi. Eşitleme panelinde cihaz adı, pano hedefi ve teslim geçmişi gösterilir.
+
 - Dikdörtgen, elips, elmas, yıldız, üçgen, beşgen, altıgen, çizgi, ok ve serbest çizim araçları.
 - Kalemle çizilen şekiller bırakıldığında şekle dönüşür (daire, kutu, elmas, yıldız vb.).
 - Taşıma, 8 kollu boyutlandırma, çoğaltma, sıralama, kilitleme ve etiketleme.

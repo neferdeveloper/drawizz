@@ -1,6 +1,20 @@
 import { create } from 'zustand';
-import { buildSyncBundle } from './sync';
-import { hostSyncStart, hostSyncStop, isDesktopShell } from './tauriSync';
+import {
+  applyAppendPayload,
+  boardList,
+  buildSyncBundle,
+  describeChanges,
+  isAppendPayload,
+  mergeSyncBundle,
+  placeAppend,
+} from './sync';
+import {
+  hostSyncPoll,
+  hostSyncStart,
+  hostSyncStop,
+  isDesktopShell,
+  type PeerBoard,
+} from './tauriSync';
 import { setActiveLang, t, type Lang, type MessageKey } from '../i18n';
 import {
   createId,
@@ -82,6 +96,7 @@ import { selectionDoc, selectionFileName } from '../domain/selection';
 import { copySceneToClipboard, inkForDocument } from '../utils/clipboard';
 import { downloadBlob } from '../utils/download';
 import { sceneToPngBlob, sceneToSvg } from '../domain/exporters';
+import { isSafeColor } from '../domain/color';
 
 export type Theme = 'dark' | 'light';
 export type RailMode = 'docked' | 'floating' | 'top' | 'bottom';
@@ -104,6 +119,17 @@ export interface Toast {
   id: string;
   message: string;
   tone: ToastTone;
+  /** Raised while a dialog was open, so it belongs on top of that dialog. */
+  overDialog: boolean;
+}
+
+/** One line of the "received" list on the device that shows the pairing code. */
+export interface SyncArrival {
+  id: string;
+  at: string;
+  text: string;
+  /** Board to open, when the arrival is about a single one. */
+  boardId?: string;
 }
 
 export interface ConfirmRequest {
@@ -147,6 +173,9 @@ export interface AppStore {
   paletteOpen: boolean;
   /** The palette lists only text found on the open board. */
   paletteFind: boolean;
+  /** Taps add to or remove from the selection; the touch counterpart of holding Shift. */
+  multiSelect: boolean;
+  setMultiSelect: (value: boolean) => void;
   sidebar: 'boards' | null;
   inspectorOpen: boolean;
   reducedMotion: boolean;
@@ -189,12 +218,29 @@ export interface AppStore {
   penDetected: boolean;
   snapOnHold: boolean;
   snapOnRelease: boolean;
+  /** On a pen device a finger tap selects, or puts the drawing tool away on empty space. */
+  fingerSelect: boolean;
+  setFingerSelect: (value: boolean) => void;
+  /** Shows the board on white, the way it will look in a document, under any theme. */
+  whiteBoard: boolean;
+  toggleWhiteBoard: () => void;
+  /** Last picked colours, newest first, shared by every colour picker. */
+  recentColors: string[];
+  rememberColor: (color: string) => void;
+  /** Colours the user keeps on purpose. */
+  savedColors: string[];
+  setSavedColors: (colors: string[]) => void;
   historyDepth: number;
   inspectorWidth: number;
   railMode: RailMode;
   /** Level of the selected pyramid the canvas last pointed at, so the inspector focuses it. */
   pyramidFocusRow: number | null;
   syncHost: { port: number; code: string; ips: string[] } | null;
+  /** Name of the device that entered this one's code; empty when it did not say. */
+  syncPeer: string | null;
+  syncArrivals: SyncArrival[];
+  /** The device this one is connected to, kept so the code is typed only once. */
+  syncLink: { address: string; code: string; name: string; boards: PeerBoard[] } | null;
 
   boot: () => Promise<void>;
   flushSave: () => Promise<boolean>;
@@ -274,6 +320,8 @@ export interface AppStore {
   setRailMode: (mode: RailMode) => void;
   startSyncHost: (trustedNetwork: boolean) => Promise<void>;
   stopSyncHost: () => Promise<void>;
+  /** Takes in what peers sent since the last call and says so. True when there was anything. */
+  absorbSync: () => Promise<boolean>;
   refreshAfterSync: () => Promise<void>;
   saveViewportQuietly: () => Promise<void>;
 
@@ -399,6 +447,32 @@ export function applyTheme(theme: Theme): void {
   }
   if (typeof localStorage !== 'undefined') {
     localStorage.setItem(THEME_KEY, theme);
+  }
+}
+
+/** Marks the page for the stylesheet, which paints everything the board touches white. */
+function applyBoard(white: boolean): boolean {
+  if (typeof document !== 'undefined') {
+    if (white) document.documentElement.dataset.board = 'white';
+    else delete document.documentElement.dataset.board;
+  }
+  return white;
+}
+
+/** Two rows in the picker. */
+const RECENT_COLORS_MAX = 12;
+const SAVED_COLORS_MAX = 24;
+
+function readColors(key: string, max: number): string[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((value): value is string => typeof value === 'string' && isSafeColor(value))
+      .slice(0, max);
+  } catch {
+    return [];
   }
 }
 
@@ -739,6 +813,7 @@ export const useStore = create<AppStore>()((set, get) => {
       editingId: null,
       hoveredId: null,
       tool: 'select',
+      multiSelect: false,
       history: emptyHistory(get().historyDepth),
       lastHistoryKey: null,
       revision: 0,
@@ -779,6 +854,8 @@ export const useStore = create<AppStore>()((set, get) => {
     textSize: readNumber(pref('text-size'), 20, 6, 200),
     paletteOpen: false,
     paletteFind: false,
+    multiSelect: false,
+    setMultiSelect: (value) => set(value ? { multiSelect: true, tool: 'select' } : { multiSelect: false }),
     sidebar: null,
     inspectorOpen: true,
     reducedMotion: readFlag(pref('reduced-motion'), false),
@@ -850,6 +927,37 @@ export const useStore = create<AppStore>()((set, get) => {
     penDetected: readFlag(pref('pen-detected'), false),
     snapOnHold: readFlag(pref('snap-on-hold'), true),
     snapOnRelease: readFlag(pref('snap-on-release'), true),
+    fingerSelect: readFlag(pref('finger-select'), true),
+    setFingerSelect: (value) => {
+      writeFlag(pref('finger-select'), value);
+      set({ fingerSelect: value });
+    },
+    whiteBoard: applyBoard(readFlag(pref('white-board'), false)),
+    toggleWhiteBoard: () => {
+      const whiteBoard = applyBoard(!get().whiteBoard);
+      writeFlag(pref('white-board'), whiteBoard);
+      set({ whiteBoard });
+      get().announce(t(whiteBoard ? 'board.whiteOn' : 'board.whiteOff'));
+    },
+    recentColors: readColors(pref('recent-colors'), RECENT_COLORS_MAX),
+    rememberColor: (color) => {
+      const value = color.trim().toLowerCase();
+      // The theme inks are always on offer as the automatic colour.
+      const inks: string[] = [INK.dark, INK.light, 'transparent'];
+      if (!isSafeColor(value) || inks.includes(value) || get().recentColors[0] === value) return;
+      const recentColors = [value, ...get().recentColors.filter((c) => c !== value)].slice(
+        0,
+        RECENT_COLORS_MAX,
+      );
+      writeStr(pref('recent-colors'), JSON.stringify(recentColors));
+      set({ recentColors });
+    },
+    savedColors: readColors(pref('saved-colors'), SAVED_COLORS_MAX),
+    setSavedColors: (colors) => {
+      const savedColors = colors.slice(0, SAVED_COLORS_MAX);
+      writeStr(pref('saved-colors'), JSON.stringify(savedColors));
+      set({ savedColors });
+    },
     historyDepth: readNumber(
       pref('history-depth'),
       LIMITS.historyCap,
@@ -860,6 +968,9 @@ export const useStore = create<AppStore>()((set, get) => {
     railMode: initialRailMode(),
     pyramidFocusRow: null,
     syncHost: null,
+    syncPeer: null,
+    syncArrivals: [],
+    syncLink: null,
 
     boot: async () => {
       if (bootStarted) return bootStarted;
@@ -1024,7 +1135,7 @@ export const useStore = create<AppStore>()((set, get) => {
     },
 
     setTool: (tool) => {
-      set({ tool, selection: [], editingId: null, hoveredId: null });
+      set({ tool, selection: [], editingId: null, hoveredId: null, multiSelect: false });
     },
 
     setHovered: (id) => set({ hoveredId: id }),
@@ -1456,7 +1567,7 @@ export const useStore = create<AppStore>()((set, get) => {
       try {
         if (format === 'svg') {
           const svg = sceneToSvg(rendered, { background: null, title: doc.name });
-          downloadBlob(
+          await downloadBlob(
             new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }),
             selectionFileName(doc, 'svg'),
           );
@@ -1465,7 +1576,7 @@ export const useStore = create<AppStore>()((set, get) => {
             background: null,
             scale: get().exportScale,
           });
-          downloadBlob(blob, selectionFileName(doc, 'png'));
+          await downloadBlob(blob, selectionFileName(doc, 'png'));
         }
         get().toast(t('store.selectionExported', { format: format.toUpperCase() }), 'success');
         return true;
@@ -1813,10 +1924,9 @@ export const useStore = create<AppStore>()((set, get) => {
       }
       try {
         await get().flushSave();
-        const payload = JSON.stringify(await buildSyncBundle());
-        const info = await hostSyncStart(payload, trustedNetwork);
-        set({ syncHost: info });
-        get().toast(t('sync.hostingToast', { code: info.code }), 'success');
+        const bundle = await buildSyncBundle();
+        const info = await hostSyncStart(JSON.stringify(bundle), boardList(await listScenes()), trustedNetwork);
+        set({ syncHost: info, syncPeer: null, syncArrivals: [] });
       } catch {
         get().toast(t('sync.error.generic'), 'error');
       }
@@ -1824,12 +1934,96 @@ export const useStore = create<AppStore>()((set, get) => {
 
     stopSyncHost: async () => {
       try {
+        // The peer was already told that its last push arrived, so it must not be dropped.
+        await get().absorbSync();
+      } catch {
+        /* Whatever went wrong, the code must stop working. */
+      }
+      try {
         await hostSyncStop();
       } catch {
         /* Stopping is best effort. */
       }
-      set({ syncHost: null });
+      set({ syncHost: null, syncPeer: null });
       get().toast(t('sync.stoppedToast'), 'info');
+    },
+
+    absorbSync: async () => {
+      const news = await hostSyncPoll();
+      if (news.peer !== get().syncPeer) set({ syncPeer: news.peer });
+      if (news.incoming.length === 0 && news.appends.length === 0) return false;
+
+      const arrived = (text: string, boardId?: string) => {
+        const entry = { id: createId('arrival'), at: new Date().toISOString(), text, boardId };
+        set({ syncArrivals: [entry, ...get().syncArrivals].slice(0, 20) });
+        get().toast(text, 'success');
+      };
+      // Edits of the open board may only be in memory yet. Store them first, or the next
+      // autosave would overwrite what just arrived.
+      await get().flushSave();
+
+      for (const raw of news.incoming) {
+        try {
+          const bundle: unknown = JSON.parse(raw);
+          const stats = await mergeSyncBundle(bundle);
+          await get().refreshAfterSync();
+          const [only] = stats.boards;
+          if (only && stats.boards.length === 1 && stats.removed === 0) {
+            arrived(t('sync.boardArrived', { board: only.name }), only.id);
+          } else {
+            const changes = describeChanges(stats, t);
+            arrived(changes ? t('sync.received', { changes }) : t('sync.nothingNew'));
+          }
+          if (stats.rejected > 0)
+            get().toast(t('sync.rejected', { count: stats.rejected }), 'warning');
+        } catch {
+          get().toast(t('sync.error.invalid-bundle'), 'error');
+        }
+      }
+
+      for (const raw of news.appends) {
+        let payload: unknown = null;
+        try {
+          payload = JSON.parse(raw);
+        } catch {
+          /* Reported below together with other unusable content. */
+        }
+        const open = get().doc;
+        let result: { applied: number; boardId: string; boardName: string } | null = null;
+        if (open && isAppendPayload(payload) && payload.targetBoardId === open.id) {
+          // On the open board it is an ordinary, undoable addition.
+          const placed = placeAppend(payload, open);
+          if (placed.length > 0) {
+            // Drawn under another theme, its ink may not show on this board.
+            const inked = remapInk(
+              { ...open, elements: Object.fromEntries(placed.map((el) => [el.id, el])) },
+              get().theme,
+            ).elements;
+            get().addElementsCommit(
+              placed.map((el) => inked[el.id]!),
+              { select: get().tool === 'select' },
+            );
+            const applied = (get().doc?.order.length ?? 0) - open.order.length;
+            if (applied > 0) result = { applied, boardId: open.id, boardName: open.name };
+          }
+        } else {
+          result = await applyAppendPayload(payload);
+          if (result) await get().refreshAfterSync();
+        }
+        if (result && isAppendPayload(payload)) {
+          arrived(
+            t('sync.appendArrived', {
+              from: payload.fromBoard,
+              board: result.boardName,
+              count: result.applied,
+            }),
+            result.boardId,
+          );
+        } else {
+          get().toast(t('sync.error.invalid-bundle'), 'error');
+        }
+      }
+      return true;
     },
 
     refreshAfterSync: async () => {
@@ -2192,7 +2386,8 @@ export const useStore = create<AppStore>()((set, get) => {
 
     toast: (message, tone = 'info') => {
       const id = createId('toast');
-      const toasts = [...get().toasts, { id, message, tone }].slice(-3);
+      const overDialog = get().dialog !== null;
+      const toasts = [...get().toasts, { id, message, tone, overDialog }].slice(-3);
       set({ toasts });
     },
 

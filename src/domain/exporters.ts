@@ -5,6 +5,8 @@ import {
   FORMULA_STACK,
   freehandPath,
   linearLabelPosition,
+  linearShaft,
+  polylinePoints,
   pyramidRows,
   shapeLabelLayout,
   shapePath,
@@ -204,21 +206,23 @@ function elementMarkup(el: Element): string {
     );
   }
   if (el.type === 'freehand') {
-    return `<path d="${freehandPath(el)}" fill="none" stroke="${escapeXml(el.style.stroke)}" stroke-width="${el.style.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${dashMarkup(el)} opacity="${el.style.opacity}"/>`;
+    const rotate =
+      el.angle === 0
+        ? ''
+        : ` transform="rotate(${((el.angle * 180) / Math.PI).toFixed(2)} ${(el.x + el.w / 2).toFixed(2)} ${(el.y + el.h / 2).toFixed(2)})"`;
+    return `<path d="${freehandPath(el)}" fill="none" stroke="${escapeXml(el.style.stroke)}" stroke-width="${el.style.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${dashMarkup(el)} opacity="${el.style.opacity}"${rotate}/>`;
   }
   if (isLinear(el)) {
-    const pts = el.points
-      .map((p) => `${(el.x + p.x).toFixed(2)},${(el.y + p.y).toFixed(2)}`)
-      .join(' ');
+    const pts = polylinePoints(el);
     const heads: string[] = [];
     if (el.arrowhead === 'end' || el.arrowhead === 'both') {
       heads.push(
-        `<polygon points="${arrowheadPoints(el, 'end')}" fill="${escapeXml(el.style.stroke)}" opacity="${el.style.opacity}"/>`,
+        `<polygon points="${arrowheadPoints(el, 'end')}" fill="${escapeXml(el.style.stroke)}"/>`,
       );
     }
     if (el.arrowhead === 'both') {
       heads.push(
-        `<polygon points="${arrowheadPoints(el, 'start')}" fill="${escapeXml(el.style.stroke)}" opacity="${el.style.opacity}"/>`,
+        `<polygon points="${arrowheadPoints(el, 'start')}" fill="${escapeXml(el.style.stroke)}"/>`,
       );
     }
     const label = el.label;
@@ -527,6 +531,11 @@ function drawElement(
   if (el.type === 'freehand') {
     const path = new Path2D(freehandPath(el));
     ctx.save();
+    if (el.angle !== 0) {
+      ctx.translate(el.x + el.w / 2, el.y + el.h / 2);
+      ctx.rotate(el.angle);
+      ctx.translate(-(el.x + el.w / 2), -(el.y + el.h / 2));
+    }
     ctx.globalAlpha = el.style.opacity;
     ctx.strokeStyle = el.style.stroke;
     ctx.lineWidth = el.style.strokeWidth;
@@ -547,11 +556,9 @@ function drawElement(
     ctx.lineJoin = 'round';
     applyDash(ctx, el);
     ctx.beginPath();
-    el.points.forEach((p, i) => {
-      const px = el.x + p.x;
-      const py = el.y + p.y;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
+    linearShaft(el).forEach((p, i) => {
+      if (i === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
     });
     ctx.stroke();
     const head = (at: 'start' | 'end') => {

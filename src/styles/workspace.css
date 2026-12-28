@@ -44,6 +44,30 @@
   --accent: #1968dc;
   --accent-strong: #135bc5;
 }
+/* The board can be white while everything around it keeps the theme. */
+:root {
+  --board: var(--canvas);
+  --board-dot: var(--canvas-dot);
+  --board-text: var(--text);
+  --board-muted: var(--text-muted);
+  --board-handle: var(--chrome-raised);
+  --board-sheen: color-mix(in srgb, var(--chrome) 22%, transparent);
+  --check: color-mix(in srgb, var(--board) 82%, #8b93a3);
+}
+:root[data-board='white'] {
+  --board: #ffffff;
+  --board-dot: #2534521f;
+  --board-text: #1b1a17;
+  --board-muted: #5b6270;
+  --board-handle: #ffffff;
+  --board-sheen: transparent;
+}
+.stage .canvas-empty-title {
+  color: var(--board-text);
+}
+.stage .canvas-empty-copy {
+  color: var(--board-muted);
+}
 .app-shell .topbar {
   border-color: var(--hairline);
   padding-inline: 16px;
@@ -424,8 +448,8 @@
 }
 .inspector .studio-overview .studio-map {
   background:
-    radial-gradient(circle, var(--canvas-dot) 0.85px, transparent 1px) 0 0 / 12px 12px,
-    var(--canvas);
+    radial-gradient(circle, var(--board-dot) 0.85px, transparent 1px) 0 0 / 12px 12px,
+    var(--board);
   border: 1px solid var(--hairline);
   border-radius: 12px;
 }
@@ -483,10 +507,76 @@
   gap: 8px;
   margin-bottom: 8px;
 }
-.layer-guide {
-  font-size: 11px;
-  color: var(--text-faint);
-  animation: design-in 320ms var(--glide);
+.layer-multi {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.layer-multi:hover {
+  background: var(--chrome-hover);
+  color: var(--text);
+}
+.layer-multi[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+/* What to do with the picked layers, in reach while the list is still open. */
+.layer-batch {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-bottom: 8px;
+  padding: 3px 4px 3px 11px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  animation: design-in 240ms var(--glide);
+}
+.layer-batch b {
+  flex: 1;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.inspector .layer-batch .layer-action {
+  width: 34px;
+  height: 32px;
+  color: var(--text);
+}
+.inspector .layer-batch .layer-action:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.inspector .layer-batch .is-danger:not(:disabled) {
+  color: var(--danger);
+}
+.layer-check {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  margin: 0 5px 0 3px;
+  border-radius: 6px;
+  border: 1.5px solid var(--hairline-strong);
+  pointer-events: none;
+  transition: background-color 140ms;
+}
+.layer-check[data-on='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.layer-main {
+  /* A long press picks layers here, so it must not start a text selection. */
+  -webkit-touch-callout: none;
+  user-select: none;
 }
 .layer-spacer {
   flex: 1;
@@ -926,6 +1016,23 @@
   }
 }
 @media (pointer: coarse) {
+  .layer-multi {
+    height: 36px;
+    padding: 0 10px;
+  }
+  .inspector .layer-row {
+    min-height: 44px;
+  }
+  .inspector .layer-row .layer-main {
+    min-height: 40px;
+  }
+  .inspector .layer-batch .layer-action {
+    width: 38px;
+    height: 38px;
+  }
+  .inspector .layer-row[data-multi].is-selected {
+    flex-wrap: nowrap;
+  }
   .inspector .layer-action {
     min-width: 30px;
     height: 34px;

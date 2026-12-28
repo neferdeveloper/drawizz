@@ -32,3 +32,14 @@ Thumbs.db
 *.keystore
 *.jks
 keystore.properties
+
+# Yerel çalışma ve yayımlanmayan platform çıktıları
+.agents/
+AGENTS.md
+graphify-out/
+mac-release/
+android-release/
+Yayin/
+videolar/
+*.dmg
+*.app/

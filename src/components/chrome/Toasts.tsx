@@ -33,6 +33,7 @@ function ToastItem({ toast }: { toast: Toast }) {
     <div
       className={`toast toast-${toast.tone}`}
       data-closing={closing}
+      data-over-dialog={toast.overDialog || undefined}
       role={toast.tone === 'error' ? 'alert' : 'status'}
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}

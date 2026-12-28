@@ -8,9 +8,14 @@ import {
   ChevronRight,
   ListFilter,
   ArrowUpRight,
+  Check,
+  CheckCheck,
   Circle,
+  Copy,
   Diamond,
+  Group,
   Image as ImageIcon,
+  ListChecks,
   Lock,
   LockOpen,
   Minus,
@@ -21,12 +26,18 @@ import {
   Star,
   Pyramid,
   Square,
+  Trash2,
   Type,
+  Ungroup,
 } from 'lucide-react';
 import { useStore } from '../../state/store';
 import { foldSearch, elementTypeLabel } from '../../utils/format';
 import type { Element } from '../../domain/types';
+import { groupStateOf } from '../../domain/operations';
 import { useT, type Translator } from '../../i18n/useT';
+
+/** Holding a layer this long starts picking several, as in any phone list. */
+const LONG_PRESS_MS = 450;
 
 function iconFor(el: Element) {
   const size = 14;
@@ -114,7 +125,12 @@ export function LayersPanel({ expanded, expand }: { expanded: boolean; expand: (
   const order = useStore((s) => s.doc?.order);
   const selection = useStore((s) => s.selection);
   const hover = useStore((s) => s.hoveredId);
+  const multi = useStore((s) => s.multiSelect);
+  const grouped = useStore((s) => groupStateOf(s.doc?.elements ?? {}, s.selection));
   const t = useT();
+  const longPress = useRef<{ timer: number; x: number; y: number } | null>(null);
+  /** The click that follows a long press must not undo what the press just did. */
+  const skipClick = useRef(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'all' | 'shown' | 'hidden'>('all');
   const [limit, setLimit] = useState(300);
@@ -233,6 +249,11 @@ export function LayersPanel({ expanded, expand }: { expanded: boolean; expand: (
     if (multi) state.toggleSelected(id);
     else state.select([id]);
   }
+  function endPress() {
+    if (longPress.current) window.clearTimeout(longPress.current.timer);
+    longPress.current = null;
+  }
+  useEffect(() => endPress, []);
   function changeVisibility(id: string, hidden: boolean) {
     const state = useStore.getState();
     state.setHovered(null);
@@ -251,7 +272,20 @@ export function LayersPanel({ expanded, expand }: { expanded: boolean; expand: (
               : t('layers.count', { visible: ids.length, total: order.length })}
           </span>
           <div className="layer-spacer" />
-          {!expanded ? (
+          {!!order.length && (
+            <button
+              type="button"
+              className="layer-multi"
+              aria-pressed={multi}
+              aria-label={t('multi.start')}
+              title={t('multi.start')}
+              onClick={() => useStore.getState().setMultiSelect(!multi)}
+            >
+              <ListChecks size={15} />
+              {expanded && <span>{t(multi ? 'multi.done' : 'multi.start')}</span>}
+            </button>
+          )}
+          {!expanded && (
             <button
               type="button"
               className="layer-action"
@@ -261,10 +295,60 @@ export function LayersPanel({ expanded, expand }: { expanded: boolean; expand: (
             >
               <ChevronRight size={16} />
             </button>
-          ) : (
-            <span className="layer-guide">{t('layers.dragShort')}</span>
           )}
         </div>
+        {multi && (
+          <div className="layer-batch" role="group" aria-label={t('motion.actions')}>
+            <b>{t('multi.count', { count: selection.length })}</b>
+            <button
+              type="button"
+              className="layer-action"
+              title={t('multi.all')}
+              aria-label={t('multi.all')}
+              onClick={() => useStore.getState().select(ids)}
+            >
+              <CheckCheck size={17} />
+            </button>
+            <button
+              type="button"
+              className="layer-action"
+              title={t(grouped === 'group' ? 'group.ungroup' : 'group.group')}
+              aria-label={t(grouped === 'group' ? 'group.ungroup' : 'group.group')}
+              disabled={grouped === 'none'}
+              onClick={() => {
+                const state = useStore.getState();
+                if (grouped === 'group') state.ungroupSelection();
+                else state.groupSelection();
+                state.setMultiSelect(false);
+              }}
+            >
+              {grouped === 'group' ? <Ungroup size={16} /> : <Group size={16} />}
+            </button>
+            <button
+              type="button"
+              className="layer-action"
+              title={t('motion.duplicate')}
+              aria-label={t('motion.duplicate')}
+              disabled={!selection.length}
+              onClick={() => useStore.getState().duplicateSelection()}
+            >
+              <Copy size={16} />
+            </button>
+            <button
+              type="button"
+              className="layer-action is-danger"
+              title={t('motion.delete')}
+              aria-label={t('motion.delete')}
+              disabled={!selection.length}
+              onClick={() => {
+                useStore.getState().deleteSelection();
+                useStore.getState().setMultiSelect(false);
+              }}
+            >
+              <Trash2 size={16} />
+            </button>
+          </div>
+        )}
         {!!order.length && (
           <div className="layer-controls">
             <label className="studio-filter">
@@ -346,6 +430,7 @@ export function LayersPanel({ expanded, expand }: { expanded: boolean; expand: (
                   (hover === id ? ' is-linked' : '')
                 }
                 data-hidden={!!el.hidden}
+                data-multi={multi || undefined}
                 data-dragging={drag === id}
                 data-drop={
                   drop?.target === id && id !== drag ? (drop.above ? 'above' : 'below') : undefined
@@ -359,7 +444,12 @@ export function LayersPanel({ expanded, expand }: { expanded: boolean; expand: (
                 }}
               >
                 <span className="layer-line" style={{ background: color }} />
-                {expanded && (
+                {multi && (
+                  <span className="layer-check" data-on={selected} aria-hidden="true">
+                    {selected && <Check size={12} strokeWidth={3} />}
+                  </span>
+                )}
+                {expanded && !multi && (
                   <button
                     type="button"
                     className="layer-grip"
@@ -418,11 +508,43 @@ export function LayersPanel({ expanded, expand }: { expanded: boolean; expand: (
                       className="layer-main"
                       type="button"
                       aria-pressed={selected}
+                      disabled={multi && el.hidden}
+                      onPointerDown={(e) => {
+                        skipClick.current = false;
+                        if (e.pointerType === 'mouse' || multi || el.hidden) return;
+                        longPress.current = {
+                          x: e.clientX,
+                          y: e.clientY,
+                          timer: window.setTimeout(() => {
+                            longPress.current = null;
+                            skipClick.current = true;
+                            const state = useStore.getState();
+                            state.setMultiSelect(true);
+                            if (!state.selection.includes(id)) state.select([id], true);
+                          }, LONG_PRESS_MS),
+                        };
+                      }}
+                      onPointerMove={(e) => {
+                        const press = longPress.current;
+                        if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 10)
+                          endPress();
+                      }}
+                      onPointerUp={endPress}
+                      onPointerCancel={endPress}
+                      onContextMenu={(e) => {
+                        // The long press is taken; Android would open its own menu on it.
+                        if (longPress.current || skipClick.current) e.preventDefault();
+                      }}
                       onClick={(e) => {
-                        if (!el.hidden) choose(id, e.shiftKey || e.ctrlKey || e.metaKey);
+                        if (skipClick.current) {
+                          skipClick.current = false;
+                          return;
+                        }
+                        if (!el.hidden) choose(id, multi || e.shiftKey || e.ctrlKey || e.metaKey);
                         else changeVisibility(id, false);
                       }}
                       onDoubleClick={() => {
+                        if (multi) return;
                         if (expanded) setRenaming(id);
                         else if (!el.hidden) {
                           choose(id);
@@ -445,7 +567,7 @@ export function LayersPanel({ expanded, expand }: { expanded: boolean; expand: (
                       </span>
                       <span className="layer-name">{name}</span>
                     </button>
-                    {expanded && (
+                    {expanded && !multi && (
                       <button
                         className="layer-action layer-extra"
                         type="button"
@@ -456,7 +578,7 @@ export function LayersPanel({ expanded, expand }: { expanded: boolean; expand: (
                         <PencilLine size={14} />
                       </button>
                     )}
-                    {expanded && !el.hidden && (
+                    {expanded && !multi && !el.hidden && (
                       <button
                         className="layer-action layer-extra"
                         type="button"
@@ -473,28 +595,32 @@ export function LayersPanel({ expanded, expand }: { expanded: boolean; expand: (
                         <ScanSearch size={15} />
                       </button>
                     )}
-                    <button
-                      className="layer-action"
-                      type="button"
-                      title={toggleLabel}
-                      aria-label={toggleLabel}
-                      aria-pressed={!!el.hidden}
-                      onClick={() => {
-                        changeVisibility(id, !el.hidden);
-                      }}
-                    >
-                      {el.hidden ? <EyeOff size={15} /> : <Eye size={15} />}
-                    </button>
-                    <button
-                      type="button"
-                      className="layer-action layer-lock"
-                      title={lockLabel}
-                      aria-label={lockLabel}
-                      aria-pressed={el.locked}
-                      onClick={() => useStore.getState().toggleLock(id)}
-                    >
-                      {el.locked ? <Lock size={14} /> : <LockOpen size={14} />}
-                    </button>
+                    {!multi && (
+                      <>
+                        <button
+                          className="layer-action"
+                          type="button"
+                          title={toggleLabel}
+                          aria-label={toggleLabel}
+                          aria-pressed={!!el.hidden}
+                          onClick={() => {
+                            changeVisibility(id, !el.hidden);
+                          }}
+                        >
+                          {el.hidden ? <EyeOff size={15} /> : <Eye size={15} />}
+                        </button>
+                        <button
+                          type="button"
+                          className="layer-action layer-lock"
+                          title={lockLabel}
+                          aria-label={lockLabel}
+                          aria-pressed={el.locked}
+                          onClick={() => useStore.getState().toggleLock(id)}
+                        >
+                          {el.locked ? <Lock size={14} /> : <LockOpen size={14} />}
+                        </button>
+                      </>
+                    )}
                   </>
                 )}
               </li>

@@ -1,7 +1,8 @@
 import { getScene, getTombstones, listScenes, setTombstones, saveScene, deleteScene } from './db';
 import { validateSyncScene } from '../domain/validate';
-import { createId } from '../domain/factory';
-import type { Element, SceneDoc } from '../domain/types';
+import { createId, createScene } from '../domain/factory';
+import { LIMITS, type Element, type SceneDoc, type SceneMeta } from '../domain/types';
+import type { MessageKey } from '../i18n';
 
 /** Wire format identifier; a peer on an older build sends `draviz.sync`, so both are read. */
 export const SYNC_KIND = 'drawizz.sync';
@@ -15,6 +16,8 @@ export interface SyncBundle {
   exportedAt: string;
   scenes: SceneDoc[];
   tombstones: Record<string, string>;
+  /** The user picked this board to send, so an earlier deletion over there does not stop it. */
+  sent?: true;
 }
 
 export interface SyncMergeResult {
@@ -22,6 +25,10 @@ export interface SyncMergeResult {
   updated: number;
   removed: number;
   skipped: number;
+  /** Boards that did not pass the check, so the user can be told that something is missing. */
+  rejected: number;
+  /** Boards that were added or changed here, so the user can be told by name. */
+  boards: Array<{ id: string; name: string }>;
 }
 
 /** One board's content travelling to a named board elsewhere, instead of a full bundle. */
@@ -37,6 +44,7 @@ export interface AppendPayload {
 
 export interface AppendResult {
   applied: number;
+  boardId: string;
   boardName: string;
 }
 
@@ -66,6 +74,80 @@ export async function buildSyncBundle(): Promise<SyncBundle> {
     scenes,
     tombstones: await getTombstones(),
   };
+}
+
+/** The list a peer picks a destination from. */
+export function boardList(scenes: SceneMeta[]): string {
+  return JSON.stringify({
+    boards: scenes.map(({ id, name, updatedAt, elementCount }) => ({
+      id,
+      name,
+      updatedAt,
+      elementCount,
+    })),
+  });
+}
+
+/** Whether a bundle holds every board the way the list, which is always current, has it. */
+export function isUpToDate(
+  bundle: unknown,
+  list: Array<{ id: string; updatedAt: string }>,
+): boolean {
+  if (!isSyncBundle(bundle)) return true;
+  const packed = new Map(bundle.scenes.map((scene) => [scene.id, scene.updatedAt]));
+  return list.every((board) => (packed.get(board.id) ?? '') >= board.updatedAt);
+}
+
+/** What happens to a board sent on its own, depending on what the other device has. */
+export type Delivery = 'new' | 'update' | 'same' | 'copy';
+
+export function deliveryFor(
+  board: { id: string; updatedAt: string },
+  there: Array<{ id: string; updatedAt: string }>,
+): Delivery {
+  const twin = there.find((entry) => entry.id === board.id);
+  if (!twin) return 'new';
+  if (twin.updatedAt === board.updatedAt) return 'same';
+  return twin.updatedAt < board.updatedAt ? 'update' : 'copy';
+}
+
+/**
+ * Packs one board for the other device. Everything else there stays as it is: no deletions
+ * travel along, and a board that is newer over there gets a copy next to it, not over it.
+ */
+export function buildBoardBundle(doc: SceneDoc, delivery: Delivery, copyName: string): SyncBundle {
+  const now = new Date().toISOString();
+  const scene =
+    delivery === 'copy'
+      ? { ...doc, id: createId('scene'), name: copyName, createdAt: now, updatedAt: now }
+      : doc;
+  return {
+    kind: SYNC_KIND,
+    version: SYNC_VERSION,
+    exportedAt: now,
+    scenes: [scene],
+    tombstones: {},
+    sent: true,
+  };
+}
+
+/**
+ * Whether the other device will take this board, in one piece or into a board that already
+ * holds something. It applies the same check on arrival and would drop what fails it.
+ */
+export function canSend(doc: SceneDoc, alreadyThere = 0): boolean {
+  return doc.order.length + alreadyThere <= LIMITS.maxElements && validateSyncScene(doc) !== null;
+}
+
+/** "2 new, 1 updated": only what really happened, or an empty string when nothing did. */
+export function describeChanges(
+  stats: Pick<SyncMergeResult, 'added' | 'updated' | 'removed'>,
+  t: (key: MessageKey, params?: Record<string, string | number>) => string,
+): string {
+  return (['added', 'updated', 'removed'] as const)
+    .filter((kind) => stats[kind] > 0)
+    .map((kind) => t(`sync.count.${kind}`, { count: stats[kind] }))
+    .join(', ');
 }
 
 /**
@@ -134,18 +216,22 @@ export function isAppendPayload(value: unknown): value is AppendPayload {
 }
 
 /**
- * Drops a peer's elements into the board the payload names, without touching anything
- * already there. Elements land in the middle of that board's current content and get
- * fresh ids, so the merge is additive and never rewrites the host's work.
+ * Fits a peer's elements into a board, without touching anything already there. They land
+ * in the middle of the board's current content and get fresh ids, so the merge is additive
+ * and never rewrites the host's work.
  */
-export async function applyAppendPayload(raw: unknown): Promise<AppendResult | null> {
-  if (!isAppendPayload(raw)) return null;
-  const doc = await getScene(raw.targetBoardId);
-  if (!doc) return null;
-
-  const incoming = raw.elements.slice(0, 4000);
-  if (incoming.length === 0) return null;
-  const elements = reidElements(incoming);
+export function placeAppend(payload: AppendPayload, doc: SceneDoc): Element[] {
+  // All or nothing: half a drawing would look like a finished one.
+  if (doc.order.length + payload.elements.length > LIMITS.maxElements) return [];
+  const incoming = reidElements(payload.elements);
+  // The same check a whole board goes through: nothing malformed gets onto a board.
+  const checked = validateSyncScene({
+    ...createScene('Incoming'),
+    elements: Object.fromEntries(incoming.map((el) => [el.id, el])),
+    order: incoming.map((el) => el.id),
+  });
+  if (!checked || checked.order.length === 0) return [];
+  const elements = checked.order.map((id) => checked.elements[id]!);
 
   // Centre the incoming block on the existing content so it is visible, not off-screen.
   let minX = Infinity;
@@ -179,22 +265,25 @@ export async function applyAppendPayload(raw: unknown): Promise<AppendResult | n
   const dx = Number.isFinite(targetCX) ? targetCX - (minX + maxX) / 2 : -minX;
   const dy = Number.isFinite(targetCY) ? targetCY - (minY + maxY) / 2 : -minY;
 
-  const elementsNext: Record<string, Element> = { ...doc.elements };
-  const orderNext = [...doc.order];
-  for (const el of elements) {
-    const placed = { ...el, x: el.x + dx, y: el.y + dy } as Element;
-    elementsNext[placed.id] = placed;
-    orderNext.push(placed.id);
-  }
+  return elements.map((el) => ({ ...el, x: el.x + dx, y: el.y + dy }) as Element);
+}
+
+/** Adds a peer's elements to the stored board the payload names. */
+export async function applyAppendPayload(raw: unknown): Promise<AppendResult | null> {
+  if (!isAppendPayload(raw)) return null;
+  const doc = await getScene(raw.targetBoardId);
+  if (!doc) return null;
+  const placed = placeAppend(raw, doc);
+  if (placed.length === 0) return null;
 
   const next: SceneDoc = {
     ...doc,
-    elements: elementsNext,
-    order: orderNext,
+    elements: { ...doc.elements, ...Object.fromEntries(placed.map((el) => [el.id, el])) },
+    order: [...doc.order, ...placed.map((el) => el.id)],
     updatedAt: new Date().toISOString(),
   };
   await saveScene(next, { backup: false });
-  return { applied: elements.length, boardName: doc.name };
+  return { applied: placed.length, boardId: doc.id, boardName: doc.name };
 }
 
 function pruneTombstones(tombstones: Record<string, string>): Record<string, string> {
@@ -224,7 +313,14 @@ function sanitizeTombstones(input: unknown): Record<string, string> {
  */
 export async function mergeSyncBundle(raw: unknown): Promise<SyncMergeResult> {
   if (!isSyncBundle(raw)) throw new Error('invalid-bundle');
-  const result: SyncMergeResult = { added: 0, updated: 0, removed: 0, skipped: 0 };
+  const result: SyncMergeResult = {
+    added: 0,
+    updated: 0,
+    removed: 0,
+    skipped: 0,
+    rejected: 0,
+    boards: [],
+  };
 
   const mergedTombstones: Record<string, string> = {
     ...(await getTombstones()),
@@ -250,9 +346,10 @@ export async function mergeSyncBundle(raw: unknown): Promise<SyncMergeResult> {
   for (const candidate of raw.scenes.slice(0, 500)) {
     const doc = validateSyncScene(candidate);
     if (!doc) {
-      result.skipped++;
+      result.rejected++;
       continue;
     }
+    if (raw.sent === true) delete mergedTombstones[doc.id];
     const tombstone = mergedTombstones[doc.id];
     if (tombstone && tombstone >= doc.updatedAt) {
       result.skipped++;
@@ -269,10 +366,12 @@ export async function mergeSyncBundle(raw: unknown): Promise<SyncMergeResult> {
         isSample: doc.isSample,
       });
       result.added++;
+      result.boards.push({ id: doc.id, name: doc.name });
     } else if (doc.updatedAt > local.updatedAt) {
       await saveScene(doc, { backup: false });
       localById.set(doc.id, { ...local, name: doc.name, updatedAt: doc.updatedAt, elementCount: doc.order.length });
       result.updated++;
+      result.boards.push({ id: doc.id, name: doc.name });
     } else {
       result.skipped++;
     }

@@ -9,17 +9,22 @@ import {
   AlignHorizontalDistributeCenter,
   AlignVerticalDistributeCenter,
   Check,
+  File,
   Grid3x3,
   Magnet,
   Maximize,
   PaintBucket,
+  Plus,
 } from 'lucide-react';
-import { inkForTheme } from '../../domain/factory';
+import { hexLuminance, toHex } from '../../domain/color';
 import { boundsOfElements } from '../../domain/geometry';
 import { canAlign } from '../../domain/operations';
+import { useInk } from '../../hooks/useInk';
 import { useStore } from '../../state/store';
 import { useT } from '../../i18n/useT';
 import { IconButton } from '../ui/IconButton';
+import { ColorSwatch } from '../ui/ColorPicker';
+import { PenColor } from '../toolbar/PenColor';
 import { DashPicker } from './DashPicker';
 
 const modes = [
@@ -68,7 +73,8 @@ export function AlignmentControls() {
 const colors = [null, '#4265ea', '#9156de', '#e34b78', '#ed8630', '#119fa4', '#29a764'];
 export function Brush() {
   const t = useT();
-  const theme = useStore((s) => s.theme);
+  const { shownInk } = useInk();
+  const recent = useStore((s) => s.recentColors);
   const penColor = useStore((s) => s.penColor);
   const width = useStore((s) => s.penWidth);
   const filled = useStore((s) => s.penFill);
@@ -94,27 +100,43 @@ export function Brush() {
             title={color ?? t('studio.auto')}
             aria-pressed={color === penColor}
             style={{
-              backgroundColor: color ?? inkForTheme(theme),
-              color: !color && theme === 'dark' ? '#12141a' : 'white',
+              backgroundColor: color ?? shownInk,
+              color: (hexLuminance(color ?? shownInk) ?? 0) > 0.6 ? '#12141a' : 'white',
             }}
-            onClick={() => useStore.setState({ penColor: color })}
+            onClick={() => {
+              useStore.setState({ penColor: color });
+              if (color) useStore.getState().rememberColor(color);
+            }}
           >
             {color === penColor && <Check size={14} strokeWidth={3} />}
           </button>
         ))}
-        <label
+        <PenColor
+          penOnly
+          side="left"
           className={penColor && !colors.includes(penColor) ? 'studio-mix chosen' : 'studio-mix'}
-          title={t('studio.custom')}
-          style={penColor && !colors.includes(penColor) ? { background: penColor } : undefined}
         >
-          <input
-            type="color"
-            aria-label={t('studio.custom')}
-            value={penColor ?? inkForTheme(theme)}
-            onChange={(e) => useStore.setState({ penColor: e.target.value })}
-          />
-        </label>
+          <Plus size={14} strokeWidth={3} aria-hidden="true" />
+        </PenColor>
       </div>
+      {recent.length > 0 && (
+        <div className="studio-recent">
+          <h4 className="cp-heading">{t('color.recent')}</h4>
+          <div className="studio-recent-row">
+            {[...new Set(recent.map((color) => toHex(color)))].slice(0, 8).map((color) => (
+              <ColorSwatch
+                key={color}
+                color={color}
+                selected={color === penColor?.toLowerCase()}
+                onClick={() => {
+                  useStore.setState({ penColor: color });
+                  useStore.getState().rememberColor(color);
+                }}
+              />
+            ))}
+          </div>
+        </div>
+      )}
       <div className="studio-weights" role="group" aria-label={t('studio.thickness')}>
         {[1, 2, 4, 8].map((w) => (
           <button
@@ -142,6 +164,8 @@ export function BoardOverview() {
   const fit = useStore((s) => s.fitToContent);
   const grid = useStore((s) => s.toggleGrid);
   const snap = useStore((s) => s.toggleSnap);
+  const white = useStore((s) => s.whiteBoard);
+  const toggleWhite = useStore((s) => s.toggleWhiteBoard);
   const t = useT();
   const elements = doc?.elements;
   const box = useMemo(
@@ -218,6 +242,15 @@ export function BoardOverview() {
           </svg>
         )}
         <div className="studio-switches">
+          <button
+            type="button"
+            className="studio-white"
+            aria-pressed={white}
+            onClick={toggleWhite}
+          >
+            <File size={15} />
+            {t('board.white')}
+          </button>
           <button type="button" aria-pressed={doc.appState.grid} onClick={grid}>
             <Grid3x3 size={15} />
             {t('inspector.dotGrid')}

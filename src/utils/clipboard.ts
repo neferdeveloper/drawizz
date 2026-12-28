@@ -1,6 +1,6 @@
 import { contentBounds, sceneToPngBlob, sceneToSvg } from '../domain/exporters';
-import { INK, MUTED } from '../domain/factory';
-import { documentFill, isLightBackground } from '../domain/color';
+import { isLightBackground } from '../domain/color';
+import { onPaper } from '../domain/paper';
 import type { Element, SceneDoc } from '../domain/types';
 
 export type CopyResult = 'copied' | 'unsupported';
@@ -31,18 +31,12 @@ const PADDING = 32;
  * a deliberate palette survives the trip.
  */
 export function inkForDocument(doc: SceneDoc): SceneDoc {
-  const map = new Map<string, string>([
-    [INK.dark.toLowerCase(), INK.light],
-    [MUTED.dark.toLowerCase(), MUTED.light],
-  ]);
   let changed = false;
   const elements: Record<string, Element> = { ...doc.elements };
   for (const [id, el] of Object.entries(elements)) {
-    const stroke = map.get(el.style.stroke.toLowerCase()) ?? el.style.stroke;
-    // Template fills are washes tuned for the dark canvas; on a white page they vanish.
-    const fill = documentFill(el.style.fill);
-    if (stroke === el.style.stroke && fill === el.style.fill) continue;
-    elements[id] = { ...el, style: { ...el.style, stroke, fill } };
+    const next = onPaper(el);
+    if (next === el) continue;
+    elements[id] = next;
     changed = true;
   }
   return changed ? { ...doc, elements } : doc;

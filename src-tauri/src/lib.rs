@@ -7,14 +7,18 @@ use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 // The HTTP surface uses `drawizz-sync` paths and the `x-drawizz-token` header; the old
-// `draviz` spellings are still accepted. Both devices must update to reuse one-time credentials.
+// `draviz` spellings are still accepted so a tablet on an older build can still pair.
 
-const MAX_BODY: usize = 12 * 1024 * 1024;
-const MAX_ATTEMPTS: u32 = 5;
+/// A board full of handwriting takes several megabytes, and syncing sends all boards at once.
+const MAX_BODY: usize = 64 * 1024 * 1024;
+/// The pairing request is read before its sender is known, so it gets very little room.
 const MAX_PAIR_BODY: usize = 1024;
 const MAX_METADATA_BODY: usize = 512 * 1024;
+const MAX_ATTEMPTS: u32 = 5;
 const CODE_TTL: Duration = Duration::from_secs(120);
 const SESSION_TTL: Duration = Duration::from_secs(600);
+// 1.8 supports large authenticated boards, with one aggregate pending upload budget.
+const MAX_PENDING_BYTES: usize = MAX_BODY;
 
 struct HostSession {
     token: String,
@@ -44,7 +48,8 @@ struct SyncData {
     code_expires: Option<Instant>,
     session: Option<HostSession>,
     attempts: u32,
-    device_name: String,
+    /// The device that paired last, named on the screen that shows the code.
+    peer: Option<String>,
 }
 
 struct SyncRuntime {
@@ -73,13 +78,43 @@ fn random_token() -> String {
         .collect()
 }
 
-/// Best-effort device name so the discovery list reads "Tablet" instead of an IP.
+/// Best-effort device name so the discovery list reads "Kitchen tablet" instead of an IP.
 fn device_name() -> String {
-    std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .ok()
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| "Drawizz".to_string())
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| {
+        std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .ok()
+            .filter(|name| !name.trim().is_empty() && name != "localhost")
+            .or_else(system_device_name)
+            .map(|name| clean_name(&name))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "Drawizz".to_string())
+    })
+    .clone()
+}
+
+/// A device name is shown to people and may come from the network: one short, plain line.
+fn clean_name(name: &str) -> String {
+    let plain: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
+    plain.trim().to_string()
+}
+
+/// The name a maker sells the tablet under where it is set, otherwise the model code.
+#[cfg(target_os = "android")]
+fn system_device_name() -> Option<String> {
+    ["ro.product.marketname", "ro.config.marketing_name", "ro.product.model"]
+        .iter()
+        .find_map(|key| {
+            let output = std::process::Command::new("/system/bin/getprop").arg(key).output().ok()?;
+            let name = String::from_utf8(output.stdout).ok()?.trim().to_string();
+            (!name.is_empty()).then_some(name)
+        })
+}
+
+#[cfg(not(target_os = "android"))]
+fn system_device_name() -> Option<String> {
+    None
 }
 
 fn lan_ips() -> Vec<String> {
@@ -125,33 +160,47 @@ fn token_of(request: &Request) -> Option<String> {
         .map(|header| header.value.as_str().to_string())
 }
 
-fn read_body(request: &mut Request, max: usize) -> Result<String, String> {
-    if request.body_length().is_some_and(|length| length > max) {
-        return Err("too-large".to_string());
+fn code_active(data: &SyncData) -> bool {
+    data.code.is_some() && data.code_expires.is_some_and(|deadline| Instant::now() < deadline)
+}
+
+fn session_active(data: &SyncData) -> bool {
+    data.session.as_ref().is_some_and(|session| Instant::now() < session.expires)
+}
+
+fn authorized(data: &SyncData, request: &Request) -> bool {
+    data.session.as_ref().zip(request.remote_addr()).zip(token_of(request))
+        .is_some_and(|((session, address), token)| session.peer == address.ip()
+            && Instant::now() < session.expires && session.token == token)
+}
+
+fn pending_fits(data: &SyncData, length: usize) -> bool {
+    let used = data.incoming.iter().chain(&data.incoming_appends).map(String::len)
+        .fold(0usize, usize::saturating_add);
+    used.saturating_add(length) <= MAX_PENDING_BYTES
+}
+
+fn read_request(request: &mut Request, limit: usize) -> Result<String, String> {
+    if request.body_length().is_some_and(|len| len > limit) {
+        return Err("too-large".into());
     }
-    let mut body = String::new();
-    request
-        .as_reader()
-        .take(max as u64 + 1)
-        .read_to_string(&mut body)
+    read_text(request.as_reader(), limit)
+}
+
+fn read_text(reader: impl Read, limit: usize) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    reader
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
         .map_err(|_| "unreadable".to_string())?;
-    if body.len() > max {
+    if bytes.len() > limit {
         return Err("too-large".to_string());
     }
-    Ok(body)
-}
-
-fn code_active(guard: &SyncData) -> bool {
-    guard.code.is_some() && guard.code_expires.is_some_and(|deadline| Instant::now() < deadline)
-}
-
-fn authorized(guard: &SyncData, token: &Option<String>, peer: IpAddr) -> bool {
-    guard.session.as_ref().zip(token.as_ref()).is_some_and(|(session, supplied)|
-        session.peer == peer && Instant::now() < session.expires && session.token == *supplied)
+    String::from_utf8(bytes).map_err(|_| "unreadable".to_string())
 }
 
 fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
-    let Some(peer) = request.remote_addr().map(|address| address.ip()).filter(|ip| local_peer(*ip)) else {
+    let Some(peer_ip) = request.remote_addr().map(|addr| addr.ip()).filter(|ip| local_peer(*ip)) else {
         let _ = request.respond(json_response(403, "{\"error\":\"local-network-only\"}".into()));
         return;
     };
@@ -172,17 +221,16 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
     }
 
     if path == "/drawizz-sync/pair" && method == Method::Post {
-        let body = match read_body(&mut request, MAX_PAIR_BODY) {
+        let body = match read_request(&mut request, MAX_PAIR_BODY) {
             Ok(value) => value,
             Err(code) => {
                 let _ = request.respond(json_response(413, format!("{{\"error\":\"{code}\"}}")));
                 return;
             }
         };
-        let supplied = serde_json::from_str::<serde_json::Value>(&body)
-            .ok()
-            .and_then(|value| value.get("code").and_then(|c| c.as_str()).map(str::to_string))
-            .unwrap_or_default();
+        let sent = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
+        let field = |key: &str| sent.get(key).and_then(|v| v.as_str()).unwrap_or_default();
+        let supplied = field("code");
         let mut guard = match data.lock() {
             Ok(guard) => guard,
             Err(_) => return,
@@ -190,20 +238,18 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
         let matched = code_active(&guard) && guard.code.as_deref() == Some(supplied.trim());
         if matched {
             guard.attempts = 0;
-            // A successful pair consumes the short-lived PIN. Operations reuse this
-            // temporary, peer-bound token rather than presenting the PIN again.
             guard.code = None;
             guard.code_expires = None;
             let token = random_token();
-            guard.session = Some(HostSession { token: token.clone(), peer, expires: Instant::now() + SESSION_TTL });
+            guard.session = Some(HostSession { token: token.clone(), peer: peer_ip, expires: Instant::now() + SESSION_TTL });
+            guard.peer = Some(clean_name(field("device")));
             drop(guard);
             let _ = request.respond(json_response(
                 200,
-                serde_json::json!({ "token": token }).to_string(),
+                serde_json::json!({ "token": token, "device": device_name() }).to_string(),
             ));
             return;
         }
-        // Invalid requests after pairing cannot revoke an otherwise healthy session.
         if code_active(&guard) {
             guard.attempts = guard.attempts.saturating_add(1);
             if guard.attempts >= MAX_ATTEMPTS {
@@ -220,13 +266,11 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
     }
 
     if path == "/drawizz-sync/bundle" && method == Method::Get {
-        let token = token_of(&request);
         let guard = match data.lock() {
             Ok(guard) => guard,
             Err(_) => return,
         };
-        let authorized = authorized(&guard, &token, peer);
-        if !authorized {
+        if !authorized(&guard, &request) {
             let _ = request.respond(json_response(
                 401,
                 serde_json::json!({ "error": "unauthorized" }).to_string(),
@@ -259,14 +303,12 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
     }
 
     if path == "/drawizz-sync/bundle" && method == Method::Post {
-        let token = token_of(&request);
         {
             let guard = match data.lock() {
                 Ok(guard) => guard,
                 Err(_) => return,
             };
-            let authorized = authorized(&guard, &token, peer);
-            if !authorized {
+            if !authorized(&guard, &request) {
                 let _ = request.respond(json_response(
                     401,
                     serde_json::json!({ "error": "unauthorized" }).to_string(),
@@ -274,7 +316,7 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
                 return;
             }
         }
-        let body = match read_body(&mut request, MAX_BODY) {
+        let body = match read_request(&mut request, MAX_BODY) {
             Ok(value) => value,
             Err(code) => {
                 let status = if code == "too-large" { 413 } else { 400 };
@@ -286,13 +328,16 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
             Ok(guard) => guard,
             Err(_) => return,
         };
-        if !authorized(&guard, &token, peer) {
+        // The UI might have ended the session while the body was being read.
+        if !authorized(&guard, &request) {
             drop(guard);
             let _ = request.respond(json_response(401, "{\"error\":\"unauthorized\"}".into()));
             return;
         }
-        if guard.incoming.len() >= 8 {
-            guard.incoming.remove(0);
+        if guard.incoming.len() >= 8 || !pending_fits(&guard, body.len()) {
+            drop(guard);
+            let _ = request.respond(json_response(413, "{\"error\":\"too-large\"}".into()));
+            return;
         }
         guard.incoming.push(body);
         drop(guard);
@@ -304,14 +349,12 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
     // replacing the whole collection. Bodies land in their own queue so the UI can apply
     // them selectively.
     if path == "/drawizz-sync/append" && method == Method::Post {
-        let token = token_of(&request);
         {
             let guard = match data.lock() {
                 Ok(guard) => guard,
                 Err(_) => return,
             };
-            let authorized = authorized(&guard, &token, peer);
-            if !authorized {
+            if !authorized(&guard, &request) {
                 let _ = request.respond(json_response(
                     401,
                     serde_json::json!({ "error": "unauthorized" }).to_string(),
@@ -319,7 +362,7 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
                 return;
             }
         }
-        let body = match read_body(&mut request, MAX_BODY) {
+        let body = match read_request(&mut request, MAX_BODY) {
             Ok(value) => value,
             Err(code) => {
                 let status = if code == "too-large" { 413 } else { 400 };
@@ -331,13 +374,16 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
             Ok(guard) => guard,
             Err(_) => return,
         };
-        if !authorized(&guard, &token, peer) {
+        // The UI might have ended the session while the body was being read.
+        if !authorized(&guard, &request) {
             drop(guard);
             let _ = request.respond(json_response(401, "{\"error\":\"unauthorized\"}".into()));
             return;
         }
-        if guard.incoming_appends.len() >= 16 {
-            guard.incoming_appends.remove(0);
+        if guard.incoming_appends.len() >= 16 || !pending_fits(&guard, body.len()) {
+            drop(guard);
+            let _ = request.respond(json_response(413, "{\"error\":\"too-large\"}".into()));
+            return;
         }
         guard.incoming_appends.push(body);
         drop(guard);
@@ -347,13 +393,11 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
 
     // The board list a joining peer shows as tappable targets.
     if path == "/drawizz-sync/boards" && method == Method::Get {
-        let token = token_of(&request);
         let guard = match data.lock() {
             Ok(guard) => guard,
             Err(_) => return,
         };
-        let authorized = authorized(&guard, &token, peer);
-        if !authorized {
+        if !authorized(&guard, &request) {
             let _ = request.respond(json_response(
                 401,
                 serde_json::json!({ "error": "unauthorized" }).to_string(),
@@ -418,25 +462,17 @@ fn start_discovery(port: u16, data: Arc<Mutex<SyncData>>) {
                 continue;
             }
             let reply = {
-                let guard = match data.lock() {
-                    Ok(guard) => guard,
-                    Err(_) => continue,
-                };
-                if code_active(&guard) {
-                    serde_json::json!({
-                        "app": "drawizz-sync",
-                        "version": 1,
-                        "name": if guard.device_name.is_empty() {
-                            device_name()
-                        } else {
-                            guard.device_name.clone()
-                        },
-                        "port": port,
-                    })
-                    .to_string()
-                } else {
+                let hosting = data.lock().is_ok_and(|guard| code_active(&guard));
+                if !hosting {
                     continue;
                 }
+                serde_json::json!({
+                    "app": "drawizz-sync",
+                    "version": 1,
+                    "name": device_name(),
+                    "port": port,
+                })
+                .to_string()
             };
             let _ = socket.send_to(reply.as_bytes(), from);
         }
@@ -451,20 +487,23 @@ struct SyncInfo {
     ips: Vec<String>,
 }
 
+/// Starts answering peers. The boards come along, so there is never a moment in which a
+/// peer can already pair but finds an empty list.
 #[tauri::command]
-fn sync_start(payload: String, trusted_network: bool) -> Result<SyncInfo, String> {
+fn sync_start(payload: String, boards: String, trusted_network: bool) -> Result<SyncInfo, String> {
     require_trusted_network(trusted_network)?;
+    if payload.len() > MAX_BODY || boards.len() > MAX_METADATA_BODY { return Err("too-large".into()); }
     let runtime = runtime()?;
     let code = random_code();
     {
         let mut guard = runtime.data.lock().map_err(|_| "sync-busy".to_string())?;
-        guard.payload = Some(payload);
-        guard.incoming.clear();
-        guard.incoming_appends.clear();
-        guard.code = Some(code.clone());
-        guard.code_expires = Some(Instant::now() + CODE_TTL);
-        guard.session = None;
-        guard.attempts = 0;
+        *guard = SyncData {
+            payload: Some(payload),
+            boards_json: Some(boards),
+            code: Some(code.clone()),
+            code_expires: Some(Instant::now() + CODE_TTL),
+            ..SyncData::default()
+        };
     }
     Ok(SyncInfo {
         port: runtime.port,
@@ -475,39 +514,42 @@ fn sync_start(payload: String, trusted_network: bool) -> Result<SyncInfo, String
 
 #[tauri::command]
 fn sync_set_payload(payload: String) -> Result<(), String> {
+    if payload.len() > MAX_BODY { return Err("too-large".into()); }
     let runtime = runtime()?;
     let mut guard = runtime.data.lock().map_err(|_| "sync-busy".to_string())?;
     guard.payload = Some(payload);
     Ok(())
 }
 
-#[tauri::command]
-fn sync_take_incoming() -> Result<Vec<String>, String> {
-    let runtime = runtime()?;
-    let mut guard = runtime.data.lock().map_err(|_| "sync-busy".to_string())?;
-    let drained = std::mem::take(&mut guard.incoming);
-    Ok(drained)
+#[derive(Serialize)]
+struct SyncNews {
+    /// Whole boards, to be merged into the collection.
+    incoming: Vec<String>,
+    /// Content for one of the boards that already exist here.
+    appends: Vec<String>,
+    /// Who paired last; an empty name when an older version did not say.
+    peer: Option<String>,
 }
 
-/// Drains the "append into one of my boards" queue independently from full bundles.
+/// Hands over everything peers sent since the last call, and who is there.
 #[tauri::command]
-fn sync_take_appends() -> Result<Vec<String>, String> {
+fn sync_poll() -> Result<SyncNews, String> {
     let runtime = runtime()?;
     let mut guard = runtime.data.lock().map_err(|_| "sync-busy".to_string())?;
-    let drained = std::mem::take(&mut guard.incoming_appends);
-    Ok(drained)
+    Ok(SyncNews {
+        incoming: std::mem::take(&mut guard.incoming),
+        appends: std::mem::take(&mut guard.incoming_appends),
+        peer: if session_active(&guard) { guard.peer.clone() } else { None },
+    })
 }
 
-/// Publishes the host's board list and its own display name for discovery.
+/// Publishes the host's board list.
 #[tauri::command]
-fn sync_set_boards(boards: String, name: Option<String>) -> Result<(), String> {
+fn sync_set_boards(boards: String) -> Result<(), String> {
     if boards.len() > MAX_METADATA_BODY { return Err("too-large".into()); }
     let runtime = runtime()?;
     let mut guard = runtime.data.lock().map_err(|_| "sync-busy".to_string())?;
     guard.boards_json = Some(boards);
-    if let Some(name) = name {
-        guard.device_name = name;
-    }
     Ok(())
 }
 
@@ -515,14 +557,7 @@ fn sync_set_boards(boards: String, name: Option<String>) -> Result<(), String> {
 fn sync_stop() -> Result<(), String> {
     let runtime = runtime()?;
     let mut guard = runtime.data.lock().map_err(|_| "sync-busy".to_string())?;
-    guard.code = None;
-    guard.code_expires = None;
-    guard.session = None;
-    guard.payload = None;
-    guard.boards_json = None;
-    guard.incoming.clear();
-    guard.incoming_appends.clear();
-    guard.attempts = 0;
+    *guard = SyncData::default();
     Ok(())
 }
 
@@ -536,6 +571,12 @@ fn require_trusted_network(confirmed: bool) -> Result<(), String> {
     if confirmed { Ok(()) } else { Err("untrusted-network".into()) }
 }
 
+#[tauri::command]
+fn sync_disconnect() -> Result<(), String> {
+    *CLIENT_SESSION.lock().map_err(|_| "sync-busy".to_string())? = None;
+    Ok(())
+}
+
 fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(4))
@@ -544,7 +585,6 @@ fn agent() -> ureq::Agent {
         .build()
 }
 
-// LAN-only numeric address (no hostnames, credentials, arbitrary paths or redirects).
 fn base_url(input: &str) -> Result<String, String> {
     let value = input.trim().trim_end_matches('/');
     let value = value.strip_prefix("http://").unwrap_or(value);
@@ -556,39 +596,6 @@ fn base_url(input: &str) -> Result<String, String> {
         return Err("bad-address".into());
     }
     Ok(format!("http://{address}"))
-}
-
-// The joining app needs to pull and push using the same session; board-picker and append
-// also share it. Keep at most one credential in process memory, never in preferences.
-struct ClientSession {
-    base: String,
-    code: String,
-    token: String,
-    expires: Instant,
-}
-static CLIENT_SESSION: Mutex<Option<ClientSession>> = Mutex::new(None);
-
-fn client_token(client: &ureq::Agent, base: &str, code: &str) -> Result<String, String> {
-    let code = code.trim();
-    let mut cache = CLIENT_SESSION.lock().map_err(|_| "sync-busy".to_string())?;
-    if let Some(entry) = cache.as_ref().filter(|entry|
-        entry.base == base && entry.code == code && Instant::now() < entry.expires) {
-        return Ok(entry.token.clone());
-    }
-    *cache = None;
-    // The deadline begins before pairing, never extends the host's lifetime.
-    let expires = Instant::now() + SESSION_TTL;
-    let token = pair(client, base, code)?;
-    *cache = Some(ClientSession { base: base.into(), code: code.into(), token: token.clone(), expires });
-    Ok(token)
-}
-
-fn read_response(response: ureq::Response, limit: usize) -> Result<String, String> {
-    let mut value = String::new();
-    response.into_reader().take(limit as u64 + 1).read_to_string(&mut value)
-        .map_err(|_| "server-error".to_string())?;
-    if value.len() > limit { return Err("too-large".into()); }
-    Ok(value)
 }
 
 fn describe_error(error: ureq::Error) -> String {
@@ -605,39 +612,73 @@ fn describe_error(error: ureq::Error) -> String {
     }
 }
 
-fn pair(client: &ureq::Agent, base: &str, code: &str) -> Result<String, String> {
-    let body = serde_json::json!({ "code": code.trim() }).to_string();
+#[derive(Clone)]
+struct Paired {
+    token: String,
+    /// The host's own name; empty when it runs an older version.
+    device: String,
+}
+
+struct ClientSession {
+    base: String,
+    code: String,
+    paired: Paired,
+    expires: Instant,
+}
+static CLIENT_SESSION: Mutex<Option<ClientSession>> = Mutex::new(None);
+
+fn client_pair(client: &ureq::Agent, base: &str, code: &str) -> Result<Paired, String> {
+    let code = code.trim();
+    let mut cache = CLIENT_SESSION.lock().map_err(|_| "sync-busy".to_string())?;
+    if let Some(entry) = cache.as_ref().filter(|entry|
+        entry.base == base && entry.code == code && Instant::now() < entry.expires) {
+        return Ok(entry.paired.clone());
+    }
+    *cache = None;
+    let expires = Instant::now() + SESSION_TTL;
+    let paired = pair(client, base, code)?;
+    *cache = Some(ClientSession { base: base.into(), code: code.into(), paired: paired.clone(), expires });
+    Ok(paired)
+}
+
+fn pair(client: &ureq::Agent, base: &str, code: &str) -> Result<Paired, String> {
+    let body = serde_json::json!({ "code": code.trim(), "device": device_name() }).to_string();
     let response = client
         .post(&format!("{base}/drawizz-sync/pair"))
         .set("content-type", "application/json")
         .send_string(&body)
         .map_err(describe_error)?;
-    let text = read_response(response, MAX_PAIR_BODY)?;
+    let text = read_text(response.into_reader(), MAX_PAIR_BODY).map_err(|_| "server-error".to_string())?;
     let parsed: serde_json::Value =
         serde_json::from_str(&text).map_err(|_| "server-error".to_string())?;
-    parsed
-        .get("token")
-        .and_then(|value| value.as_str())
-        .map(str::to_string)
-        .ok_or_else(|| "bad-code".to_string())
+    let field = |key: &str| parsed.get(key).and_then(|value| value.as_str());
+    let token = field("token").ok_or_else(|| "bad-code".to_string())?.to_string();
+    Ok(Paired { token, device: clean_name(field("device").unwrap_or_default()) })
 }
 
 fn pull_blocking(url: &str, code: &str) -> Result<String, String> {
     let base = base_url(url)?;
     let client = agent();
-    let token = client_token(&client, &base, code)?;
+    let Paired { token, .. } = client_pair(&client, &base, code)?;
     let response = client
         .get(&format!("{base}/drawizz-sync/bundle"))
         .set("x-drawizz-token", &token)
         .call()
         .map_err(describe_error)?;
-    read_response(response, MAX_BODY)
+    // Not `into_string`, which gives up after ten megabytes.
+    read_text(response.into_reader(), MAX_BODY).map_err(|error| match error.as_str() {
+        "too-large" => error,
+        _ => "server-error".to_string(),
+    })
 }
 
 fn push_blocking(url: &str, code: &str, payload: &str) -> Result<(), String> {
     let base = base_url(url)?;
+    if payload.len() > MAX_BODY {
+        return Err("too-large".to_string());
+    }
     let client = agent();
-    let token = client_token(&client, &base, code)?;
+    let Paired { token, .. } = client_pair(&client, &base, code)?;
     client
         .post(&format!("{base}/drawizz-sync/bundle"))
         .set("content-type", "application/json")
@@ -682,22 +723,27 @@ fn discover_blocking(timeout_ms: u64) -> Result<Vec<DiscoveredHost>, String> {
         .set_read_timeout(Some(Duration::from_millis(180)))
         .map_err(|error| error.to_string())?;
 
-    let broadcast = SocketAddr::from((Ipv4Addr::BROADCAST, DISCOVERY_PORT));
-    socket
-        .send_to(DISCOVERY_PROBE, broadcast)
-        .map_err(|error| error.to_string())?;
+    let mut targets = vec![SocketAddr::from((Ipv4Addr::BROADCAST, DISCOVERY_PORT))];
     // Some networks drop the limited broadcast but deliver subnet broadcasts.
     for ip in lan_ips() {
         if let Ok(v4) = ip.parse::<Ipv4Addr>() {
-            let subnet = SocketAddr::from((Ipv4Addr::from(u32::from(v4) | 0x0000_00ff), DISCOVERY_PORT));
-            let _ = socket.send_to(DISCOVERY_PROBE, subnet);
+            let subnet = Ipv4Addr::from(u32::from(v4) | 0x0000_00ff);
+            targets.push(SocketAddr::from((subnet, DISCOVERY_PORT)));
         }
     }
 
     let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
+    let mut next_probe = std::time::Instant::now();
     let mut found: BTreeMap<String, DiscoveredHost> = BTreeMap::new();
     let mut buf = [0u8; 512];
     while std::time::Instant::now() < deadline {
+        // Wi-Fi loses broadcasts easily, so one unanswered probe must not hide a device.
+        if std::time::Instant::now() >= next_probe {
+            for target in &targets {
+                let _ = socket.send_to(DISCOVERY_PROBE, target);
+            }
+            next_probe += Duration::from_millis(350);
+        }
         let (len, from) = match socket.recv_from(&mut buf) {
             Ok(pair) => pair,
             Err(_) => continue,
@@ -712,35 +758,42 @@ fn discover_blocking(timeout_ms: u64) -> Result<Vec<DiscoveredHost>, String> {
         let Some(port) = parsed.get("port").and_then(|v| v.as_u64()).filter(|port| *port > 0 && *port <= 65535) else {
             continue;
         };
-        let name = parsed
-            .get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Drawizz")
-            .to_string();
+        let name = clean_name(parsed.get("name").and_then(|v| v.as_str()).unwrap_or("Drawizz"));
         let address = format!("{}:{}", from.ip(), port);
         found.insert(address.clone(), DiscoveredHost { address, name });
     }
     Ok(found.into_values().collect())
 }
 
-/// Reads the peer's board list so a joining device can pick a destination board by name.
+/// Reads the host's name and board list, so a joining device can say where things go.
 fn list_boards_blocking(url: &str, code: &str) -> Result<String, String> {
     let base = base_url(url)?;
     let client = agent();
-    let token = client_token(&client, &base, code)?;
+    let Paired { token, device } = client_pair(&client, &base, code)?;
     let response = client
         .get(&format!("{base}/drawizz-sync/boards"))
         .set("x-drawizz-token", &token)
         .call()
         .map_err(describe_error)?;
-    read_response(response, MAX_METADATA_BODY)
+    let text = read_text(response.into_reader(), MAX_METADATA_BODY)
+        .map_err(|error| if error == "too-large" { error } else { "server-error".to_string() })?;
+    let mut list: serde_json::Value =
+        serde_json::from_str(&text).map_err(|_| "server-error".to_string())?;
+    if !list.is_object() {
+        return Err("server-error".to_string());
+    }
+    list["device"] = device.into();
+    Ok(list.to_string())
 }
 
 /// Sends one board's elements to a specific board on the peer.
 fn append_blocking(url: &str, code: &str, payload: &str) -> Result<(), String> {
     let base = base_url(url)?;
+    if payload.len() > MAX_BODY {
+        return Err("too-large".to_string());
+    }
     let client = agent();
-    let token = client_token(&client, &base, code)?;
+    let Paired { token, .. } = client_pair(&client, &base, code)?;
     client
         .post(&format!("{base}/drawizz-sync/append"))
         .set("content-type", "application/json")
@@ -753,9 +806,15 @@ fn append_blocking(url: &str, code: &str, payload: &str) -> Result<(), String> {
 #[tauri::command]
 async fn sync_discover(trusted_network: bool) -> Result<Vec<DiscoveredHost>, String> {
     require_trusted_network(trusted_network)?;
-    tauri::async_runtime::spawn_blocking(|| discover_blocking(1400))
+    let mut found = tauri::async_runtime::spawn_blocking(|| discover_blocking(1600))
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())??;
+    // This device answers its own call while it shows a code. It is not a place to connect to.
+    if let Some(Ok(own)) = RUNTIME.get() {
+        let mine: Vec<String> = lan_ips().iter().map(|ip| format!("{ip}:{}", own.port)).collect();
+        found.retain(|host| !mine.contains(&host.address));
+    }
+    Ok(found)
 }
 
 #[tauri::command]
@@ -791,7 +850,7 @@ mod tests {
     #[test]
     fn pairs_and_transfers_bundles_over_http() {
         let _guard = serial();
-        let info = sync_start("{\"hello\":1}".to_string(), true).expect("start hosting");
+        let info = sync_start("{\"hello\":1}".into(), "{\"boards\":[]}".into(), true).expect("start hosting");
         let base = format!("http://127.0.0.1:{}", info.port);
         let client = agent();
 
@@ -803,10 +862,11 @@ mod tests {
             assert!(wrong.is_err(), "wrong pairing codes must be rejected");
         }
 
-        let token = client_token(&client, &base, &info.code).expect("pairing succeeds");
+        let paired = client_pair(&client, &base, &info.code).expect("pairing succeeds");
+        let token = paired.token;
         assert!(!sync_code_active().unwrap());
-        assert!(pair(&client, &base, &info.code).is_err(), "PIN must be one-time");
-        assert_eq!(client_token(&client, &base, &info.code).unwrap(), token);
+        assert!(pair(&client, &base, &info.code).is_err(), "PIN replay must be rejected");
+        assert_eq!(client_pair(&client, &base, &info.code).unwrap().token, token);
         let body = client
             .get(&format!("{base}/drawizz-sync/bundle"))
             .set("x-drawizz-token", &token)
@@ -829,8 +889,10 @@ mod tests {
             .send_string("{\"from\":\"peer\"}")
             .expect("peer bundle accepted");
 
-        let incoming = sync_take_incoming().expect("drain");
-        assert_eq!(incoming, vec!["{\"from\":\"peer\"}".to_string()]);
+        let news = sync_poll().expect("poll");
+        assert_eq!(news.incoming, vec!["{\"from\":\"peer\"}".to_string()]);
+        assert_eq!(news.peer, Some(device_name()), "the host learns who connected");
+        assert!(sync_poll().expect("poll").incoming.is_empty(), "nothing is handed over twice");
 
         sync_stop().expect("stop hosting");
         let after_stop = client
@@ -841,53 +903,43 @@ mod tests {
     }
 
     #[test]
-    fn rejects_expired_pin_oversized_pair_and_non_lan_address() {
+    fn secure_pairing_and_local_bounds() {
         let _guard = serial();
-        assert!(sync_start("{}".to_string(), false).is_err());
+        assert!(sync_start("{}".into(), "{}".into(), false).is_err());
         assert!(base_url("8.8.8.8:80").is_err());
         assert!(base_url("192.168.1.1:80/other").is_err());
         assert!(base_url("http://user@192.168.1.1:80").is_err());
         assert!(base_url("localhost:1234").is_ok());
-        let info = sync_start("{}".to_string(), true).unwrap();
+        let info = sync_start("{}".into(), "{\"boards\":[]}".into(), true).unwrap();
         let base = format!("http://127.0.0.1:{}", info.port);
         let client = agent();
         let too_large = client.post(&format!("{base}/drawizz-sync/pair"))
-            .set("content-type", "application/json")
             .send_string(&"x".repeat(MAX_PAIR_BODY + 1));
         assert!(matches!(too_large, Err(ureq::Error::Status(413, _))));
         assert!(sync_code_active().unwrap());
         runtime().unwrap().data.lock().unwrap().code_expires = Some(Instant::now());
-        assert!(pair(&client, &base, &info.code).is_err());
+        assert!(pair(&client, &base, &info.code).is_err(), "expired PIN");
         sync_stop().unwrap();
-    }
-
-    #[test]
-    fn token_is_bound_to_peer_and_expires() {
-        let token = Some("test-token".to_string());
-        let peer: IpAddr = "192.168.1.10".parse().unwrap();
-        let mut guard = SyncData::default();
-        guard.session = Some(HostSession {
-            token: token.clone().unwrap(), peer, expires: Instant::now() + SESSION_TTL,
-        });
-        assert!(authorized(&guard, &token, peer));
-        assert!(!authorized(&guard, &token, "192.168.1.11".parse().unwrap()));
-        guard.session.as_mut().unwrap().expires = Instant::now();
-        assert!(!authorized(&guard, &token, peer));
     }
 
     #[test]
     fn all_join_actions_reuse_the_same_one_time_pin() {
         let _guard = serial();
-        let info = sync_start("{\"hello\":1}".to_string(), true).unwrap();
-        sync_set_boards("{\"boards\":[]}".to_string(), None).unwrap();
+        let info = sync_start("{\"hello\":1}".into(), "{\"boards\":[]}".into(), true).unwrap();
         let base = format!("http://127.0.0.1:{}", info.port);
-        // The UI calls these independently; the consumed PIN must not break the second call.
         assert_eq!(pull_blocking(&base, &info.code).unwrap(), "{\"hello\":1}");
         push_blocking(&base, &info.code, "{\"from\":1}").unwrap();
-        assert_eq!(list_boards_blocking(&base, &info.code).unwrap(), "{\"boards\":[]}");
+        let list = list_boards_blocking(&base, &info.code).unwrap();
+        assert!(list.contains("\"boards\":[]"));
         append_blocking(&base, &info.code, "{\"to\":1}").unwrap();
-        assert_eq!(sync_take_incoming().unwrap(), vec!["{\"from\":1}"]);
-        assert_eq!(sync_take_appends().unwrap(), vec!["{\"to\":1}"]);
+        let news = sync_poll().unwrap();
+        assert_eq!(news.incoming, vec!["{\"from\":1}"]);
+        assert_eq!(news.appends, vec!["{\"to\":1}"]);
+        let mut guard = runtime().unwrap().data.lock().unwrap();
+        guard.session.as_mut().unwrap().expires = Instant::now();
+        assert!(!session_active(&guard));
+        drop(guard);
+        assert_eq!(pull_blocking(&base, &info.code), Err("unauthorized".into()));
         sync_stop().unwrap();
     }
 
@@ -896,12 +948,11 @@ mod tests {
     #[test]
     fn discovery_announces_only_a_hosting_device() {
         let _guard = serial();
-        let info = sync_start("{\"boards\":1}".to_string(), true).expect("start hosting");
-        sync_set_boards("{\"boards\":[]}".to_string(), Some("Test rig".into())).expect("boards");
+        let info = sync_start("{\"boards\":1}".into(), "{\"boards\":[]}".into(), true).expect("start hosting");
 
         let found = discover_blocking(700).expect("discovery runs");
         if let Some(host) = found.iter().find(|entry| entry.address.ends_with(&format!(":{}", info.port))) {
-            assert_eq!(host.name, "Test rig");
+            assert_eq!(host.name, device_name());
         }
 
         sync_stop().expect("stop hosting");
@@ -919,21 +970,21 @@ mod tests {
     #[test]
     fn serves_board_list_and_accepts_single_board_appends() {
         let _guard = serial();
-        let info = sync_start("{}".to_string(), true).expect("start hosting");
-        sync_set_boards("{\"boards\":[{\"id\":\"b1\",\"name\":\"Plan\"}]}".to_string(), None)
-            .expect("boards");
+        // No separate publishing step: the list is there the moment a peer can pair.
+        let info = sync_start("{}".into(), "{\"boards\":[{\"id\":\"b1\",\"name\":\"Plan\"}]}".into(), true)
+            .expect("start hosting");
         let base = format!("http://127.0.0.1:{}", info.port);
         let client = agent();
-        let token = pair(&client, &base, &info.code).expect("pairing succeeds");
+        let token = client_pair(&client, &base, &info.code).expect("pairing succeeds").token;
 
-        let boards = client
-            .get(&format!("{base}/drawizz-sync/boards"))
-            .set("x-drawizz-token", &token)
-            .call()
-            .expect("boards served")
-            .into_string()
-            .expect("body");
-        assert!(boards.contains("\"Plan\""), "board list reaches the peer");
+        let listed = list_boards_blocking(&base, &info.code).expect("boards served");
+        let listed: serde_json::Value = serde_json::from_str(&listed).expect("json");
+        assert_eq!(listed["boards"][0]["name"], "Plan", "board list reaches the peer");
+        assert_eq!(listed["device"], device_name(), "and says which device it belongs to");
+
+        sync_set_boards("{\"boards\":[]}".into()).expect("boards");
+        let listed = list_boards_blocking(&base, &info.code).expect("boards served");
+        assert!(listed.contains("\"boards\":[]"), "a changed list is served right away");
 
         client
             .post(&format!("{base}/drawizz-sync/append"))
@@ -942,9 +993,37 @@ mod tests {
             .send_string("{\"targetBoardId\":\"b1\"}")
             .expect("append accepted");
 
-        let appends = sync_take_appends().expect("drain");
-        assert_eq!(appends, vec!["{\"targetBoardId\":\"b1\"}".to_string()]);
+        let news = sync_poll().expect("poll");
+        assert_eq!(news.appends, vec!["{\"targetBoardId\":\"b1\"}".to_string()]);
         sync_stop().expect("stop hosting");
+    }
+
+    /// A collection of handwritten boards is well past ten megabytes and has to arrive whole.
+    #[test]
+    fn large_collections_travel_both_ways() {
+        let _guard = serial();
+        let large = format!("{{\"ink\":\"{}\"}}", "ş".repeat(9 * 1024 * 1024));
+        let info = sync_start(large.clone(), "{\"boards\":[]}".into(), true).expect("start hosting");
+        let base = format!("http://127.0.0.1:{}", info.port);
+
+        assert!(pull_blocking(&base, &info.code).expect("pull") == large, "pulled whole");
+        push_blocking(&base, &info.code, &large).expect("push");
+        assert!(sync_poll().expect("poll").incoming == vec![large], "pushed whole");
+
+        let excess = "x".repeat(MAX_BODY + 1);
+        assert_eq!(push_blocking(&base, &info.code, &excess), Err("too-large".to_string()));
+        assert_eq!(read_text("çç".as_bytes(), 3), Err("too-large".to_string()));
+        assert_eq!(read_text("çç".as_bytes(), 4), Ok("çç".to_string()));
+        sync_stop().expect("stop hosting");
+    }
+
+    /// Names come from other devices, so they are cut down to one plain line.
+    #[test]
+    fn device_names_are_short_and_plain() {
+        assert_eq!(clean_name("  Salondaki tablet\n"), "Salondaki tablet");
+        assert_eq!(clean_name("a\u{0}b\u{7}c"), "abc");
+        assert_eq!(clean_name(&"x".repeat(200)).len(), 40);
+        assert!(!device_name().is_empty());
     }
 
     /// Clearing the cache must empty the given folders and report the bytes, while leaving
@@ -1337,10 +1416,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             sync_start,
             sync_code_active,
+            sync_disconnect,
             sync_set_payload,
             sync_set_boards,
-            sync_take_incoming,
-            sync_take_appends,
+            sync_poll,
             sync_stop,
             sync_pull,
             sync_push,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { inkForDocument } from '../utils/clipboard';
-import { documentFill, parseRgba } from '../domain/color';
+import { alphaOf, documentFill, parseRgba } from '../domain/color';
 import { createScene, createShape, createText, INK, MUTED } from '../domain/factory';
 import type { Element, SceneDoc } from '../domain/types';
 
@@ -78,7 +78,16 @@ describe('document fills', () => {
   });
 
   it('leaves an already-visible fill alone', () => {
-    expect(documentFill('rgba(90, 169, 255, 0.45)')).toBe('rgba(90, 169, 255, 0.45)');
+    expect(documentFill('rgba(90, 169, 255, 0.7)')).toBe('rgba(90, 169, 255, 0.7)');
+  });
+
+  it('never makes a stronger fill paler than a weaker one', () => {
+    let previous = 0;
+    for (let alpha = 0.02; alpha <= 1; alpha += 0.02) {
+      const shown = alphaOf(documentFill(`rgba(90, 169, 255, ${alpha.toFixed(2)})`));
+      expect(shown).toBeGreaterThanOrEqual(previous);
+      previous = shown;
+    }
   });
 
   it('ignores opaque, transparent and unparseable values', () => {

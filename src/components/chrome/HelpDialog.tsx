@@ -48,6 +48,7 @@ const VIEW_ROWS: ShortcutRow[] = [
   { keys: 'Ctrl F', labelKey: 'help.sc.find' },
   { keys: 'Alt + drag', labelKey: 'help.sc.noSnap' },
   { keys: 'F', labelKey: 'studio.focus' },
+  { keys: 'W', labelKey: 'board.white' },
   { keys: 'Shift 1', labelKey: 'studio.locate' },
   { keys: 'Ctrl 0', labelKey: 'help.sc.fit' },
   { keys: 'Ctrl 1', labelKey: 'help.sc.actual' },
@@ -56,6 +57,15 @@ const VIEW_ROWS: ShortcutRow[] = [
   { keys: 'Ctrl Shift C', labelKey: 'help.sc.copyImage' },
   { keys: '?', labelKey: 'help.sc.help' },
   { keys: 'Esc', labelKey: 'help.sc.escape' },
+];
+
+/** Pen and fingers share the glass, so each has its own job. */
+const TOUCH_ROWS: Array<[MessageKey, MessageKey]> = [
+  ['touch.pen', 'touch.penDoes'],
+  ['touch.tap', 'touch.tapDoes'],
+  ['touch.drag', 'touch.dragDoes'],
+  ['touch.pinch', 'touch.pinchDoes'],
+  ['touch.hold', 'touch.holdDoes'],
 ];
 
 function ShortcutTable({ rows }: { rows: ShortcutRow[] }) {
@@ -77,6 +87,7 @@ function ShortcutTable({ rows }: { rows: ShortcutRow[] }) {
 export function HelpDialog() {
   const [licenses, setLicenses] = useState('');
   const hasKeyboard = useStore((s) => s.hasKeyboard);
+  const penDetected = useStore((s) => s.penDetected);
   const closeDialog = useStore((s) => s.closeDialog);
   const openDialog = useStore((s) => s.openDialog);
   const t = useT();
@@ -126,6 +137,20 @@ export function HelpDialog() {
           </div>
         </div>
       </div>
+
+      {penDetected ? (
+        <section className="help-touch">
+          <h3>{t('touch.title')}</h3>
+          <dl className="shortcut-table">
+            {TOUCH_ROWS.map(([what, does]) => (
+              <div className="shortcut-row" key={what}>
+                <dt>{t(what)}</dt>
+                <dd>{t(does)}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      ) : null}
 
       {hasKeyboard ? (
         <div className="shortcut-columns">

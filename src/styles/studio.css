@@ -273,7 +273,7 @@
 }
 .app-shell .stage {
   box-shadow: none;
-  background-color: var(--canvas);
+  background-color: var(--board);
 }
 .app-shell .canvas-empty {
   pointer-events: none;
@@ -373,21 +373,47 @@
   width: 28px;
   height: 28px;
 }
-.studio-colors,
 .studio-switches {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 5px;
 }
-.studio-colors button {
-  width: min(11%, 26px);
+.studio-switches .studio-white {
+  grid-column: 1 / -1;
+}
+.studio-colors,
+.studio-recent-row {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  justify-items: center;
+  align-items: center;
+}
+.studio-colors button,
+.studio-recent-row .cp-swatch {
+  position: relative;
+  width: 24px;
+  height: auto;
   aspect-ratio: 1;
   border-radius: 50%;
   display: grid;
   place-items: center;
   cursor: pointer;
-  box-shadow: inset 0 0 0 1px #1423580c;
+  box-shadow: inset 0 0 0 1px rgb(127 134 148 / 0.3);
+}
+/* The circles stay small and tidy while the area that takes a tap fills the whole cell. */
+.studio-colors button::after,
+.studio-recent-row .cp-swatch::after {
+  content: '';
+  position: absolute;
+  inset: -8px -4px;
+}
+.studio-recent {
+  margin-top: 12px;
+}
+.studio-recent .cp-heading {
+  margin-bottom: 6px;
+  font-size: 11.5px;
+  color: var(--text-faint);
 }
 .studio-colors button[aria-pressed='true'],
 .studio-colors button:hover {
@@ -406,7 +432,7 @@
   width: 100%;
   display: block;
   border: 1px solid var(--hairline);
-  background: var(--canvas);
+  background: var(--board);
   border-radius: 10px;
   touch-action: none;
   cursor: grab;
@@ -678,33 +704,54 @@
   bottom: auto;
   top: calc(var(--topbar-h) + 12px);
 }
+.app-shell .dialog-backdrop ~ .toasts {
+  top: calc(10px + env(safe-area-inset-top));
+}
 .app-shell .toast-success {
   pointer-events: none;
 }
 .app-shell .toast-close {
   pointer-events: auto;
 }
-.studio-mix {
-  position: relative;
-  cursor: pointer;
-  width: min(10%, 24px);
-  aspect-ratio: 1;
-  border-radius: 50%;
+.studio-colors .studio-mix {
+  color: #fff;
   background: conic-gradient(#ee677c, #ffd367, #43c8a5, #6274ee, #bf67de, #ee677c);
 }
-.studio-mix input {
-  opacity: 0;
-  width: 100%;
-  height: 100%;
-  position: absolute;
-  inset: 0;
-  cursor: pointer;
+.studio-mix svg {
+  filter: drop-shadow(0 0 1px rgb(0 0 0 / 0.55));
 }
-.studio-mix:focus-within,
-.studio-mix.chosen {
+.studio-colors .studio-mix.chosen {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.studio-colors button {
-  width: min(10%, 24px);
+.studio-mix .pen-dot {
+  display: contents;
+}
+@media (pointer: coarse) {
+  .studio-colors button,
+  .studio-recent-row .cp-swatch {
+    width: 29px;
+  }
+  .studio-weights button {
+    min-height: 40px;
+  }
+  .studio-switches button {
+    min-height: 42px;
+  }
+}
+/* The colour in use sits in the toolbar, next to the tools it applies to. */
+.pen-color .pen-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--swatch);
+  box-shadow:
+    0 0 0 2px var(--chrome),
+    0 0 0 3.5px var(--hairline-strong);
+  transition: box-shadow 160ms;
+}
+.pen-color:is(:hover, [aria-expanded='true']) .pen-dot {
+  box-shadow:
+    0 0 0 2px var(--chrome),
+    0 0 0 3.5px var(--accent);
 }

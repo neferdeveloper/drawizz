@@ -7,7 +7,7 @@ import { sceneToPngBlob, sceneToSvg, PngExportError } from '../../domain/exporte
 import { exportFileName, serializeBundle, serializeScene } from '../../domain/serialize';
 import { getScene, listScenes } from '../../state/db';
 import { downloadBlob } from '../../utils/download';
-import { copyBoardToClipboard } from '../../utils/clipboard';
+import { copyBoardToClipboard, inkForDocument } from '../../utils/clipboard';
 import { useT } from '../../i18n/useT';
 import type { MessageKey } from '../../i18n';
 
@@ -54,6 +54,7 @@ export function ExportDialog() {
   const exportScale = useStore((s) => s.exportScale);
   const toast = useStore((s) => s.toast);
   const scenes = useStore((s) => s.scenes);
+  const whiteBoard = useStore((s) => s.whiteBoard);
   const t = useT();
   const [format, setFormat] = useState<Format>('svg');
   const [includeBackground, setIncludeBackground] = useState(true);
@@ -66,7 +67,7 @@ export function ExportDialog() {
   const empty = doc.order.length === 0;
   const canvasColor =
     typeof document !== 'undefined'
-      ? getComputedStyle(document.documentElement).getPropertyValue('--canvas').trim()
+      ? getComputedStyle(document.documentElement).getPropertyValue('--board').trim()
       : '#0e1013';
   const background = includeBackground ? canvasColor || '#0e1013' : null;
   const imageDisabled = empty && (format === 'svg' || format === 'png' || format === 'clipboard');
@@ -80,12 +81,14 @@ export function ExportDialog() {
     if (!doc || busy) return;
     setBusy(true);
     setError(null);
+    // What leaves a white board has to look the way the board does.
+    const drawn = whiteBoard ? inkForDocument(doc) : doc;
     try {
       if (format === 'clipboard') {
         const result = await copyBoardToClipboard(doc, { background: null, scale });
         if (result === 'unsupported') {
           const blob = await sceneToPngBlob(doc, { background: null, scale });
-          downloadBlob(blob, exportFileName(doc, 'png'));
+          await downloadBlob(blob, exportFileName(doc, 'png'));
           toast(t('export.clipboardBlocked'), 'warning');
         } else {
           toast(t('export.clipboardCopied'), 'success');
@@ -94,13 +97,13 @@ export function ExportDialog() {
         return;
       }
       if (format === 'svg') {
-        const svg = sceneToSvg(doc, { background, title: doc.name });
-        downloadBlob(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }), exportFileName(doc, 'svg'));
+        const svg = sceneToSvg(drawn, { background, title: doc.name });
+        await downloadBlob(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }), exportFileName(doc, 'svg'));
       } else if (format === 'png') {
-        const blob = await sceneToPngBlob(doc, { background, scale });
-        downloadBlob(blob, exportFileName(doc, 'png'));
+        const blob = await sceneToPngBlob(drawn, { background, scale });
+        await downloadBlob(blob, exportFileName(doc, 'png'));
       } else if (format === 'json') {
-        downloadBlob(
+        await downloadBlob(
           new Blob([serializeScene(doc)], { type: 'application/json;charset=utf-8' }),
           exportFileName(doc, 'drawizz'),
         );
@@ -112,7 +115,7 @@ export function ExportDialog() {
           if (scene) docs.push(scene);
         }
         if (docs.length === 0) throw new Error(t('export.noBoardsToBackup'));
-        downloadBlob(
+        await downloadBlob(
           new Blob([serializeBundle(docs)], { type: 'application/json;charset=utf-8' }),
           `drawizz-backup-${new Date().toISOString().slice(0, 10)}.drawizz`,
         );

@@ -1,155 +1,484 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+} from 'react';
+import { createPortal } from 'react-dom';
 import { Check, Plus, RotateCcw, X } from 'lucide-react';
 import {
   alphaOf,
+  hexLuminance,
   hexToHsv,
   hsvToHex,
   toHex,
   withAlpha,
   type Hsv,
 } from '../../domain/color';
+import { useStore } from '../../state/store';
 import { useT } from '../../i18n/useT';
 import { CURSOR_PICKER } from '../canvas/canvasCursors';
 
-const SAVED_KEY = 'drawizz-saved-colors';
-const SAVED_MAX = 24;
-
-/** Colours the user saved, plus a way to forget them and get the defaults back. */
-function readSaved(): string[] {
-  if (typeof localStorage === 'undefined') return [];
-  try {
-    const raw = localStorage.getItem(SAVED_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((value): value is string => typeof value === 'string').slice(0, SAVED_MAX);
-  } catch {
-    return [];
-  }
-}
-
-function writeSaved(colors: string[]): void {
-  if (typeof localStorage === 'undefined') return;
-  try {
-    localStorage.setItem(SAVED_KEY, JSON.stringify(colors.slice(0, SAVED_MAX)));
-  } catch {
-    /* A full quota must not break the picker. */
-  }
-}
+/** Where the panel opens. Beside a side panel or toolbar it leaves the drawing in view. */
+export type PickerSide = 'left' | 'right' | 'above' | 'below';
 
 interface ColorPickerProps {
   value: string;
-  /** Rendered label for the trigger, e.g. "Stroke". */
+  /** Accessible name of the trigger, e.g. "Stroke". */
   label: string;
   presets: readonly string[];
-  /** Fill mode shows the transparency swatch and keeps alpha in the output. */
-  allowAlpha: boolean;
+  /** Fill mode offers transparency and keeps alpha in the output. */
+  allowAlpha?: boolean;
+  side?: PickerSide;
   onChange: (value: string) => void;
-  onReset: () => void;
+  onReset?: () => void;
+  /** Replaces the default swatch-and-hex trigger. */
+  children?: ReactNode;
+  className?: string;
 }
 
-interface HsvAreaProps {
-  hsv: Hsv;
-  onChange: (next: Hsv) => void;
+const EDGE = 10;
+const GAP = 10;
+
+/** Keeps the panel next to its trigger and always fully on screen. */
+function usePlacement(
+  open: boolean,
+  side: PickerSide,
+  trigger: RefObject<HTMLElement | null>,
+  panel: RefObject<HTMLElement | null>,
+): CSSProperties {
+  const [place, setPlace] = useState<CSSProperties>({ visibility: 'hidden' });
+  useLayoutEffect(() => {
+    if (!open) return;
+    const update = () => {
+      const at = trigger.current?.getBoundingClientRect();
+      const node = panel.current;
+      if (!at || !node) return;
+      const { offsetWidth: w, offsetHeight: h } = node;
+      const maxX = document.documentElement.clientWidth - w - EDGE;
+      const maxY = window.innerHeight - h - EDGE;
+      // Beside means beside the whole bar the trigger sits in, not on top of its neighbours.
+      const bar = trigger.current!.closest('.inspector, .rail')?.getBoundingClientRect() ?? at;
+      let x = at.left;
+      let y = at.bottom + GAP;
+      if (side === 'left' && bar.left - GAP - w >= EDGE) {
+        x = bar.left - GAP - w;
+        y = at.top - 40;
+      } else if (side === 'right' && bar.right + GAP <= maxX) {
+        x = bar.right + GAP;
+        y = at.top + at.height / 2 - h / 2;
+      } else if (side === 'above' || y > maxY) {
+        const above = (side === 'above' ? bar.top : at.top) - GAP - h;
+        if (above >= EDGE) y = above;
+      } else if (side === 'below') {
+        y = bar.bottom + GAP;
+      }
+      setPlace({
+        left: Math.max(EDGE, Math.min(maxX, x)),
+        top: Math.max(EDGE, Math.min(maxY, y)),
+      });
+    };
+    update();
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', update, true);
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    if (panel.current) observer?.observe(panel.current);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('scroll', update, true);
+      observer?.disconnect();
+    };
+  }, [open, side, trigger, panel]);
+  return place;
 }
+
+/** Follows a finger, pen or mouse from the first touch until it lifts, wherever it goes. */
+function dragHandlers(pick: (event: React.PointerEvent<HTMLElement>) => void) {
+  return {
+    onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.currentTarget.focus({ preventScroll: true });
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+      pick(event);
+    },
+    onPointerMove: (event: React.PointerEvent<HTMLElement>) => {
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) pick(event);
+    },
+  };
+}
+
+const ratio = (at: number, start: number, size: number) =>
+  Math.min(1, Math.max(0, (at - start) / Math.max(size, 1)));
 
 /** The saturation/value square. Dragging picks both at once, like every modern picker. */
-function SaturationArea({ hsv, onChange }: HsvAreaProps) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [dragging, setDragging] = useState(false);
-
-  const pick = useCallback(
-    (clientX: number, clientY: number) => {
-      const node = ref.current;
-      if (!node) return;
-      const rect = node.getBoundingClientRect();
-      const x = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-      const y = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
-      onChange({ h: hsv.h, s: x, v: 1 - y });
-    },
-    [hsv.h, onChange],
-  );
-
-  useEffect(() => {
-    if (!dragging) return;
-    const move = (event: PointerEvent) => pick(event.clientX, event.clientY);
-    const up = () => setDragging(false);
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
-    return () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-    };
-  }, [dragging, pick]);
-
+function ShadeArea({ hsv, onChange }: { hsv: Hsv; onChange: (next: Hsv) => void }) {
+  const t = useT();
   return (
     <div
-      ref={ref}
       className="cp-area"
       style={{ background: `hsl(${hsv.h} 100% 50%)`, cursor: CURSOR_PICKER }}
-      onPointerDown={(event) => {
-        event.preventDefault();
-        setDragging(true);
-        pick(event.clientX, event.clientY);
-      }}
       role="slider"
-      aria-label="saturation"
+      tabIndex={0}
+      aria-label={t('color.shade')}
       aria-valuetext={`${Math.round(hsv.s * 100)}% / ${Math.round(hsv.v * 100)}%`}
       aria-valuenow={Math.round(hsv.v * 100)}
-      tabIndex={0}
+      {...dragHandlers((event) => {
+        const box = event.currentTarget.getBoundingClientRect();
+        onChange({
+          h: hsv.h,
+          s: ratio(event.clientX, box.left, box.width),
+          v: 1 - ratio(event.clientY, box.top, box.height),
+        });
+      })}
+      onKeyDown={(event) => {
+        const step = event.shiftKey ? 0.1 : 0.02;
+        const s = Number(event.key === 'ArrowRight') - Number(event.key === 'ArrowLeft');
+        const v = Number(event.key === 'ArrowUp') - Number(event.key === 'ArrowDown');
+        if (!s && !v) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onChange({ h: hsv.h, s: ratio(hsv.s + s * step, 0, 1), v: ratio(hsv.v + v * step, 0, 1) });
+      }}
     >
       <span className="cp-area-white" aria-hidden="true" />
       <span className="cp-area-black" aria-hidden="true" />
       <span
-        className="cp-area-knob"
-        style={{ left: `${hsv.s * 100}%`, top: `${(1 - hsv.v) * 100}%` }}
+        className="cp-thumb"
+        style={{ left: `${hsv.s * 100}%`, top: `${(1 - hsv.v) * 100}%`, background: hsvToHex(hsv) }}
         aria-hidden="true"
       />
     </div>
   );
 }
 
-export function ColorPicker({
-  value,
+function Slider({
   label,
+  value,
+  max,
+  className,
+  track,
+  thumb,
+  text,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  max: number;
+  className: string;
+  track?: string;
+  thumb: string;
+  text?: string;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <div
+      className={`cp-slider ${className}`}
+      role="slider"
+      tabIndex={0}
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={max}
+      aria-valuenow={Math.round(value)}
+      aria-valuetext={text}
+      {...dragHandlers((event) => {
+        const box = event.currentTarget.getBoundingClientRect();
+        // The thumb stays inside the track, so its centre travels the width minus itself.
+        const inset = box.height / 2;
+        onChange(ratio(event.clientX, box.left + inset, box.width - inset * 2) * max);
+      })}
+      onKeyDown={(event) => {
+        const step =
+          Number(event.key === 'ArrowRight' || event.key === 'ArrowUp') -
+          Number(event.key === 'ArrowLeft' || event.key === 'ArrowDown');
+        if (!step) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onChange(Math.min(max, Math.max(0, value + step * (event.shiftKey ? 10 : 1))));
+      }}
+    >
+      <span className="cp-track" style={track ? { background: track } : undefined} />
+      <span
+        className="cp-thumb"
+        style={{ '--at': value / max, background: thumb } as CSSProperties}
+        aria-hidden="true"
+      />
+    </div>
+  );
+}
+
+/** A wash shows its full colour on one half, or a dozen pale fills would look alike. */
+const swatchStyle = (color: string): CSSProperties | undefined =>
+  color.trim() === 'transparent'
+    ? undefined
+    : ({ '--swatch': color, '--solid': toHex(color) } as CSSProperties);
+
+const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** One colour to tap. Pale colours get a dark tick, the rest a white one. */
+export function ColorSwatch({
+  color,
+  selected,
+  label,
+  onClick,
+  children,
+}: {
+  color: string;
+  selected: boolean;
+  label?: string;
+  onClick: () => void;
+  children?: ReactNode;
+}) {
+  const t = useT();
+  const none = color === 'transparent';
+  const pale = (hexLuminance(toHex(color)) ?? 0) > 0.6;
+  return (
+    <button
+      type="button"
+      className={`cp-swatch ${none ? 'is-transparent' : ''} ${selected ? 'is-selected' : ''}`}
+      style={swatchStyle(color)}
+      data-pale={pale || undefined}
+      aria-label={label ?? (none ? t('color.none') : color)}
+      aria-pressed={selected}
+      title={label ?? (none ? t('color.none') : color)}
+      onClick={onClick}
+    >
+      {children ??
+        (selected && !none ? <Check size={16} strokeWidth={3} aria-hidden="true" /> : null)}
+    </button>
+  );
+}
+
+function Panel({
+  value,
   presets,
-  allowAlpha,
+  allowAlpha = false,
   onChange,
   onReset,
+}: Pick<ColorPickerProps, 'value' | 'presets' | 'allowAlpha' | 'onChange' | 'onReset'>) {
+  const t = useT();
+  const recent = useStore((s) => s.recentColors);
+  const saved = useStore((s) => s.savedColors);
+  const setSaved = useStore((s) => s.setSavedColors);
+  const [editing, setEditing] = useState(false);
+
+  const none = value.trim() === 'transparent';
+  const alpha = none ? 0 : alphaOf(value);
+  // Without a colour yet, the custom controls start from a plain blue at full strength.
+  const hex = toHex(none ? '#5aa9ff' : value);
+  const [hsv, setHsv] = useState<Hsv>(() => hexToHsv(hex));
+  const [hexDraft, setHexDraft] = useState(hex);
+
+  const show = (color: string) => {
+    setHsv(hexToHsv(color));
+    setHexDraft(color);
+  };
+  const pickSwatch = (color: string) => {
+    onChange(allowAlpha ? color : toHex(color));
+    if (color !== 'transparent') show(toHex(color));
+  };
+  // A colour picked for an empty fill has to be visible, so it starts out opaque.
+  const emit = (base: string) => onChange(allowAlpha ? withAlpha(base, alpha || 1) : base);
+  const pickHsv = (next: Hsv) => {
+    const color = hsvToHex(next);
+    setHsv(next);
+    setHexDraft(color);
+    emit(color);
+  };
+  const commitHex = (raw: string) => {
+    const candidate = `#${raw.trim().replace(/^#/, '')}`;
+    if (!/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(candidate)) {
+      setHexDraft(hex);
+      return;
+    }
+    const color = toHex(candidate);
+    if (same(color, hex) && !none) return;
+    show(color);
+    emit(color);
+  };
+
+  // An outline cannot be see-through, so there a washed fill counts as its plain colour.
+  const shown = (colors: readonly string[]) =>
+    allowAlpha ? colors : [...new Set(colors.map((color) => toHex(color)))];
+  const current = none ? hex : allowAlpha ? value : hex;
+  const canSave = !saved.some((color) => same(color, current));
+
+  return (
+    <>
+      {recent.length > 0 ? (
+        <section>
+          <h4 className="cp-heading">{t('color.recent')}</h4>
+          <div className="cp-swatches">
+            {shown(recent).map((color) => (
+              <ColorSwatch
+                key={color}
+                color={color}
+                selected={same(color, value)}
+                onClick={() => pickSwatch(color)}
+              />
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      <section>
+        <h4 className="cp-heading">{t('color.presets')}</h4>
+        <div className="cp-swatches">
+          {presets.map((color) => (
+            <ColorSwatch
+              key={color}
+              color={color}
+              selected={same(color, value)}
+              onClick={() => pickSwatch(color)}
+            />
+          ))}
+        </div>
+      </section>
+
+      {saved.length > 0 ? (
+        <section>
+          <h4 className="cp-heading">
+            {t('color.saved')}
+            <button type="button" className="cp-link" onClick={() => setEditing(!editing)}>
+              {t(editing ? 'multi.done' : 'color.edit')}
+            </button>
+          </h4>
+          <div className="cp-swatches">
+            {saved.map((color) => (
+              <ColorSwatch
+                key={color}
+                color={color}
+                selected={!editing && same(allowAlpha ? color : toHex(color), value)}
+                label={editing ? t('color.remove', { color }) : undefined}
+                onClick={() =>
+                  editing ? setSaved(saved.filter((entry) => entry !== color)) : pickSwatch(color)
+                }
+              >
+                {editing ? <X size={16} strokeWidth={3} aria-hidden="true" /> : undefined}
+              </ColorSwatch>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      <section className="cp-custom" aria-label={t('color.custom')}>
+        <ShadeArea hsv={hsv} onChange={pickHsv} />
+        <Slider
+          label={t('color.hue')}
+          className="cp-hue"
+          value={hsv.h}
+          max={359}
+          thumb={`hsl(${hsv.h} 100% 50%)`}
+          onChange={(h) => pickHsv({ ...hsv, h })}
+        />
+        {allowAlpha ? (
+          <Slider
+            label={t('color.opacity')}
+            className="cp-alpha"
+            value={alpha * 100}
+            max={100}
+            track={`linear-gradient(to right, transparent, ${hex})`}
+            thumb={hex}
+            text={`${Math.round(alpha * 100)}%`}
+            onChange={(next) => onChange(withAlpha(hex, next / 100))}
+          />
+        ) : null}
+        <div className="cp-hex-row">
+          <span
+            className={`cp-now ${none ? 'is-transparent' : ''}`}
+            style={swatchStyle(value)}
+            aria-hidden="true"
+          />
+          <input
+            className="cp-hex"
+            value={hexDraft}
+            spellCheck={false}
+            autoComplete="off"
+            maxLength={7}
+            aria-label={t('color.hex')}
+            onChange={(event) => setHexDraft(event.target.value)}
+            onBlur={(event) => commitHex(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter') return;
+              event.preventDefault();
+              commitHex(event.currentTarget.value);
+            }}
+          />
+          <button
+            type="button"
+            className="cp-save"
+            disabled={!canSave}
+            onClick={() => setSaved([current, ...saved])}
+            title={t('color.save')}
+            aria-label={t('color.save')}
+          >
+            <Plus size={17} aria-hidden="true" />
+          </button>
+        </div>
+      </section>
+
+      {onReset ? (
+        <button
+          type="button"
+          className="cp-link cp-reset"
+          onClick={onReset}
+        >
+          <RotateCcw size={13} aria-hidden="true" />
+          {t('color.reset')}
+        </button>
+      ) : null}
+    </>
+  );
+}
+
+export function ColorPicker({
+  side = 'below',
+  children,
+  className,
+  ...panelProps
 }: ColorPickerProps) {
+  const { value, label } = panelProps;
   const t = useT();
   const [open, setOpen] = useState(false);
-  const [saved, setSaved] = useState<string[]>(() => readSaved());
-  const [hexDraft, setHexDraft] = useState(() => toHex(value));
-  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const panelId = useId();
+  const place = usePlacement(open, side, triggerRef, panelRef);
 
-  const transparent = value.trim() === 'transparent';
-  const alpha = transparent ? 0 : alphaOf(value);
-  const hex = toHex(transparent ? '#5aa9ff' : value);
-  const [hsv, setHsv] = useState<Hsv>(() => hexToHsv(hex));
+  const latest = useRef(value);
+  latest.current = value;
 
-  // Follow the element when the selection changes, without fighting an open panel.
+  // Only the colour the user settles on is worth remembering, not every shade on the way.
   useEffect(() => {
-    if (open) return;
-    const next = toHex(transparent ? '#5aa9ff' : value);
-    setHsv(hexToHsv(next));
-    setHexDraft(next);
-  }, [value, transparent, open]);
+    if (!open) return;
+    const before = latest.current;
+    return () => {
+      if (!same(before, latest.current)) useStore.getState().rememberColor(latest.current);
+    };
+  }, [open]);
+
+  const close = useCallback(() => {
+    setOpen(false);
+    triggerRef.current?.focus({ preventScroll: true });
+  }, []);
 
   useEffect(() => {
     if (!open) return;
+    panelRef.current?.focus({ preventScroll: true });
     const onPointerDown = (event: PointerEvent) => {
-      if (rootRef.current && event.target instanceof Node && rootRef.current.contains(event.target)) {
-        return;
-      }
+      const target = event.target as Node;
+      if (panelRef.current?.contains(target) || triggerRef.current?.contains(target)) return;
       setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation();
-        setOpen(false);
-      }
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      close();
     };
     window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('keydown', onKey, true);
@@ -157,227 +486,52 @@ export function ColorPicker({
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKey, true);
     };
-  }, [open]);
+  }, [open, close]);
 
-  const emit = (baseHex: string, nextAlpha: number) => {
-    onChange(allowAlpha ? withAlpha(baseHex, nextAlpha) : baseHex);
-  };
-
-  const setFromHsv = (next: Hsv) => {
-    setHsv(next);
-    const nextHex = hsvToHex(next);
-    setHexDraft(nextHex);
-    emit(nextHex, allowAlpha ? alpha : 1);
-  };
-
-  const commitHex = (raw: string) => {
-    const candidate = raw.trim().startsWith('#') ? raw.trim() : `#${raw.trim()}`;
-    if (!/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(candidate)) {
-      setHexDraft(hex);
-      return;
-    }
-    const normalized = toHex(candidate);
-    setHsv(hexToHsv(normalized));
-    setHexDraft(normalized);
-    emit(normalized, allowAlpha ? alpha : 1);
-  };
-
-  const saveCurrent = () => {
-    // A transparent fill carries no colour of its own, so saving it would store an
-    // invisible swatch. Save the hue at full strength instead — that is what the user
-    // means when they press "save" while looking at a colour.
-    const color = allowAlpha && !transparent ? withAlpha(hex, alpha > 0 ? alpha : 1) : hex;
-    if (saved.some((entry) => entry.toLowerCase() === color.toLowerCase())) return;
-    const next = [color, ...saved].slice(0, SAVED_MAX);
-    setSaved(next);
-    writeSaved(next);
-  };
-
-  const removeSaved = (color: string) => {
-    const next = saved.filter((entry) => entry !== color);
-    setSaved(next);
-    writeSaved(next);
-  };
-
-  const reset = () => {
-    setSaved([]);
-    writeSaved([]);
-    onReset();
-  };
-
-  const alphaPercent = Math.round(alpha * 100);
+  const none = value.trim() === 'transparent';
 
   return (
-    <div className="cp" ref={rootRef}>
+    <>
       <button
         type="button"
-        className="cp-trigger"
+        ref={triggerRef}
+        className={className ?? 'cp-trigger'}
+        aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         aria-label={label}
         title={label}
         onClick={() => setOpen((current) => !current)}
       >
-        <span
-          className={`cp-trigger-swatch ${transparent ? 'is-transparent' : ''}`}
-          style={transparent ? undefined : { background: value }}
-          aria-hidden="true"
-        />
-        <span className="cp-trigger-hex">{transparent ? t('color.none') : hex.toUpperCase()}</span>
-      </button>
-
-      {open ? (
-        <div className="cp-panel" id={panelId} role="dialog" aria-label={label}>
-          <SaturationArea hsv={hsv} onChange={setFromHsv} />
-
-          <label className="cp-hue">
-            <span className="visually-hidden">{t('color.hue')}</span>
-            <input
-              type="range"
-              min={0}
-              max={359}
-              step={1}
-              value={Math.round(hsv.h)}
-              onChange={(event) => setFromHsv({ ...hsv, h: Number(event.target.value) })}
-              aria-label={t('color.hue')}
+        {children ?? (
+          <>
+            <span
+              className={`cp-now ${none ? 'is-transparent' : ''}`}
+              style={swatchStyle(value)}
+              aria-hidden="true"
             />
-          </label>
-
-          {allowAlpha ? (
-            <label className="cp-alpha">
-              <span className="visually-hidden">{t('color.opacity')}</span>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                step={1}
-                value={alphaPercent}
-                onChange={(event) => emit(hex, Number(event.target.value) / 100)}
-                aria-label={t('color.opacity')}
-              />
-              <span className="cp-alpha-track" aria-hidden="true">
-                <span
-                  className="cp-alpha-fill"
-                  style={{ background: hex, opacity: alpha }}
-                />
-              </span>
-              <span className="cp-alpha-value">{alphaPercent}%</span>
-            </label>
-          ) : null}
-
-          <div className="cp-hex-row">
-            <input
-              className="cp-hex"
-              value={hexDraft}
-              spellCheck={false}
-              autoComplete="off"
-              aria-label={t('color.hex')}
-              onChange={(event) => setHexDraft(event.target.value)}
-              onBlur={(event) => commitHex(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault();
-                  commitHex((event.target as HTMLInputElement).value);
-                }
-              }}
-            />
-            <button
-              type="button"
-              className="cp-save"
-              onClick={saveCurrent}
-              title={t('color.save')}
-              aria-label={t('color.save')}
-            >
-              <Plus size={13} aria-hidden="true" />
-            </button>
-          </div>
-
-          <div className="cp-swatches">
-            {presets.map((color) => {
-              const isTransparent = color === 'transparent';
-              return (
-                <button
-                  key={color}
-                  type="button"
-                  className={`cp-swatch ${isTransparent ? 'is-transparent' : ''} ${
-                    value.toLowerCase() === color.toLowerCase() ? 'is-selected' : ''
-                  }`}
-                  style={isTransparent ? undefined : { background: color }}
-                  aria-label={isTransparent ? t('color.none') : color}
-                  aria-pressed={value.toLowerCase() === color.toLowerCase()}
-                  onClick={() => {
-                    onChange(color);
-                    const base = isTransparent ? '#5aa9ff' : toHex(color);
-                    setHsv(hexToHsv(base));
-                    setHexDraft(base);
-                  }}
-                >
-                  {value.toLowerCase() === color.toLowerCase() ? (
-                    <Check size={10} aria-hidden="true" />
-                  ) : null}
-                </button>
-              );
-            })}
-          </div>
-
-          {saved.length > 0 ? (
-            <div className="cp-saved-head">
-              <span className="cp-section-label">{t('color.saved')}</span>
-              <button
-                type="button"
-                className="cp-link"
-                onClick={reset}
-                title={t('color.reset')}
-              >
-                <RotateCcw size={11} aria-hidden="true" />
-                {t('color.reset')}
-              </button>
-            </div>
-          ) : null}
-
-          {saved.length > 0 ? (
-            <div className="cp-swatches cp-swatches-saved">
-              {saved.map((color) => (
-                <span key={color} className="cp-saved-item">
-                  <button
-                    type="button"
-                    className="cp-swatch"
-                    style={{ background: color }}
-                    aria-label={color}
-                    title={color}
-                    onClick={() => {
-                      onChange(color);
-                      const base = toHex(color);
-                      setHsv(hexToHsv(base));
-                      setHexDraft(base);
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="cp-saved-remove"
-                    aria-label={t('color.remove')}
-                    onClick={() => removeSaved(color)}
-                  >
-                    <X size={9} aria-hidden="true" />
-                  </button>
-                </span>
-              ))}
-            </div>
-          ) : null}
-
-          <div className="cp-footer">
-            <span className="cp-preview" style={{ background: transparent ? 'transparent' : value }}>
-              <span
-                className={transparent ? 'cp-preview-none' : ''}
-                style={transparent ? undefined : { background: hex, opacity: alpha }}
-              />
+            <span className="cp-trigger-hex">
+              {none ? t('color.none') : toHex(value).toUpperCase()}
             </span>
-            <button type="button" className="cp-link" onClick={reset}>
-              {t('color.resetAll')}
-            </button>
-          </div>
-        </div>
-      ) : null}
-    </div>
+          </>
+        )}
+      </button>
+      {open
+        ? createPortal(
+            <div
+              className="cp-panel"
+              id={panelId}
+              ref={panelRef}
+              role="dialog"
+              aria-label={label}
+              tabIndex={-1}
+              style={place}
+            >
+              <Panel {...panelProps} />
+            </div>,
+            document.body,
+          )
+        : null}
+    </>
   );
 }

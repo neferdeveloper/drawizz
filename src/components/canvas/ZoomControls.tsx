@@ -1,4 +1,4 @@
-import { Maximize, Minus, Plus, Scan, ScanSearch, Redo2, Undo2 } from 'lucide-react';
+import { File, Maximize, Minus, Plus, Scan, ScanSearch, Redo2, Undo2 } from 'lucide-react';
 import { useStore } from '../../state/store';
 import { zoomLabel } from '../../domain/geometry';
 import { IconButton } from '../ui/IconButton';
@@ -19,6 +19,8 @@ export function ZoomControls() {
   const focus = useStore((s) => s.focusMode);
   const selection = useStore((s) => s.selection.length);
   const zoomToSelection = useStore((s) => s.zoomToSelection);
+  const white = useStore((s) => s.whiteBoard);
+  const toggleWhite = useStore((s) => s.toggleWhiteBoard);
   if (focus)
     return (
       <button type="button" className="studio-return" onClick={toggleFocus}>
@@ -66,6 +68,9 @@ export function ZoomControls() {
           <Plus size={15} aria-hidden="true" />
         </IconButton>
         <span className="zoom-divider" aria-hidden="true" />
+        <IconButton label={t('board.white')} shortcut="W" active={white} onClick={toggleWhite}>
+          <File size={15} />
+        </IconButton>
         {selection > 0 && (
           <IconButton
             label={t('studio.locate')}

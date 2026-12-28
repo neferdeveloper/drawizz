@@ -229,30 +229,63 @@ export function freehandPath(el: Extract<Element, { type: 'freehand' }>): string
   return d;
 }
 
-export function polylinePoints(el: Extract<Element, { type: 'arrow' | 'line' }>): string {
-  return linearPoints(el)
+type LinearLike = Extract<Element, { type: 'arrow' | 'line' }>;
+
+/** Half the opening angle of an arrowhead. */
+const HEAD_SPREAD = Math.PI / 7;
+
+/** Side length of an arrowhead. A short arrow gets a smaller head, so it still has a shaft. */
+function arrowheadSize(el: LinearLike): number {
+  const pts = linearPoints(el);
+  let length = 0;
+  for (let i = 1; i < pts.length; i += 1) {
+    length += Math.hypot(pts[i]!.x - pts[i - 1]!.x, pts[i]!.y - pts[i - 1]!.y);
+  }
+  const heads = el.arrowhead === 'both' ? 2 : 1;
+  return Math.min(Math.max(7, el.style.strokeWidth * 3.4), (length * 0.9) / heads);
+}
+
+/**
+ * The line of a connector as it is drawn. Under an arrowhead it stops inside the head:
+ * the head narrows to a point, so a stroke running all the way would stick out around it.
+ */
+export function linearShaft(el: LinearLike): Point[] {
+  const pts = linearPoints(el);
+  if (el.arrowhead === 'none' || pts.length < 2) return pts;
+  const inset = arrowheadSize(el) * Math.cos(HEAD_SPREAD) * 0.9;
+  const pull = (tip: Point, from: Point): Point => {
+    const span = Math.hypot(tip.x - from.x, tip.y - from.y);
+    if (span === 0) return tip;
+    const t = Math.min(1, inset / span);
+    return { x: tip.x + (from.x - tip.x) * t, y: tip.y + (from.y - tip.y) * t };
+  };
+  const out = [...pts];
+  const last = pts.length - 1;
+  out[last] = pull(pts[last]!, pts[last - 1]!);
+  if (el.arrowhead === 'both') out[0] = pull(pts[0]!, pts[1]!);
+  return out;
+}
+
+export function polylinePoints(el: LinearLike): string {
+  return linearShaft(el)
     .map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`)
     .join(' ');
 }
 
-export function arrowheadPoints(
-  el: Extract<Element, { type: 'arrow' | 'line' }>,
-  at: 'start' | 'end',
-): string {
+export function arrowheadPoints(el: LinearLike, at: 'start' | 'end'): string {
   const pts = linearPoints(el);
   if (pts.length < 2) return '';
   const tip = at === 'end' ? pts[pts.length - 1]! : pts[0]!;
   const prev = at === 'end' ? pts[pts.length - 2]! : pts[1]!;
   const angle = Math.atan2(tip.y - prev.y, tip.x - prev.x);
-  const size = Math.max(7, el.style.strokeWidth * 3.4);
-  const spread = Math.PI / 7;
+  const size = arrowheadSize(el);
   const a = {
-    x: tip.x - size * Math.cos(angle - spread),
-    y: tip.y - size * Math.sin(angle - spread),
+    x: tip.x - size * Math.cos(angle - HEAD_SPREAD),
+    y: tip.y - size * Math.sin(angle - HEAD_SPREAD),
   };
   const b = {
-    x: tip.x - size * Math.cos(angle + spread),
-    y: tip.y - size * Math.sin(angle + spread),
+    x: tip.x - size * Math.cos(angle + HEAD_SPREAD),
+    y: tip.y - size * Math.sin(angle + HEAD_SPREAD),
   };
   return `${tip.x.toFixed(2)},${tip.y.toFixed(2)} ${a.x.toFixed(2)},${a.y.toFixed(2)} ${b.x.toFixed(2)},${b.y.toFixed(2)}`;
 }

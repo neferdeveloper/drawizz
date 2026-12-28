@@ -5,6 +5,7 @@ import {
   Diamond,
   Download,
   Eraser,
+  File,
   Hand,
   HelpCircle,
   Image,
@@ -209,6 +210,7 @@ export function CommandPalette() {
       ],
       ['fit', t('canvas.fit'), 'Ctrl 0', <Image size={15} />, () => state().fitToContent('smooth')],
       ['zoom', t('canvas.zoomIn'), 'Ctrl +', <Plus size={15} />, () => state().zoomIn()],
+      ['white', t('board.white'), 'W', <File size={15} />, () => state().toggleWhiteBoard()],
       [
         'theme',
         state().theme === 'dark' ? t('topbar.themeToLight') : t('topbar.themeToDark'),

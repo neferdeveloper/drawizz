@@ -1,5 +1,6 @@
 import { SCHEMA_VERSION, type Element, type SceneDoc, type ShapeKind, type Style, type Tool } from './types';
 import { formulaSize } from './formula';
+import { withAlpha } from './color';
 
 let counter = 0;
 
@@ -9,25 +10,25 @@ export function createId(prefix = 'el'): string {
   return `${prefix}_${Date.now().toString(36)}${counter.toString(36)}${rand}`;
 }
 
-export const STROKE_PRESETS = [
-  '#e9ebef',
+/** Offered wherever a colour is picked, so the pen, outlines and fills can match. */
+export const PALETTE: readonly string[] = [
   '#5aa9ff',
+  '#4265ea',
+  '#9156de',
+  '#c084fc',
+  '#e34b78',
+  '#ff6b6b',
+  '#ed8630',
   '#ffb454',
   '#4ade80',
-  '#ff6b6b',
-  '#c084fc',
-  '#2dd4bf',
-] as const;
+  '#29a764',
+  '#119fa4',
+];
 
-export const FILL_PRESETS = [
+export const FILL_PRESETS: readonly string[] = [
   'transparent',
-  'rgba(90, 169, 255, 0.22)',
-  'rgba(255, 180, 84, 0.22)',
-  'rgba(74, 222, 128, 0.2)',
-  'rgba(255, 107, 107, 0.2)',
-  'rgba(192, 132, 252, 0.2)',
-  'rgba(45, 212, 191, 0.18)',
-] as const;
+  ...PALETTE.map((color) => withAlpha(color, 0.22)),
+];
 
 export const INK = { dark: '#e9ebef', light: '#1b1a17' } as const;
 export const MUTED = { dark: '#a2a9b4', light: '#5c594f' } as const;

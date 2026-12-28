@@ -9,6 +9,7 @@ import {
   FileCode2,
   Group,
   ImagePlus,
+  ListChecks,
   Lock,
   LockOpen,
   Maximize,
@@ -101,6 +102,12 @@ export function CanvasContextMenu({ x, y, hasTarget, onClose }: CanvasContextMen
               icon: <Scissors size={15} aria-hidden="true" />,
               run: () => state().cutSelection(),
               disabled: lockState && selection.length === 1,
+            },
+            {
+              key: 'multi',
+              label: t('multi.start'),
+              icon: <ListChecks size={15} aria-hidden="true" />,
+              run: () => state().setMultiSelect(true),
             },
           ],
         },
@@ -429,7 +436,9 @@ export function CanvasContextMenu({ x, y, hasTarget, onClose }: CanvasContextMen
                   {item.icon}
                 </span>
                 <span className="context-label">{item.label}</span>
-                {item.shortcut ? <span className="context-shortcut">{item.shortcut}</span> : null}
+                {item.shortcut ? (
+                  <span className="context-shortcut">{item.shortcut}</span>
+                ) : null}
               </button>
             );
           })}

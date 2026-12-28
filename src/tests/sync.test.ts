@@ -109,7 +109,7 @@ describe('sync bundle', () => {
       scenes: [good, { id: 'broken', nope: true } as unknown as SceneDoc],
     });
     expect(stats.added).toBe(1);
-    expect(stats.skipped).toBe(1);
+    expect(stats.rejected).toBe(1);
   });
 
   it('writes a tombstone when a board is deleted locally', async () => {

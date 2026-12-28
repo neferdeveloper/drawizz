@@ -12,6 +12,7 @@ import {
 } from '../../domain/factory';
 import {
   elementBounds,
+  elementsInBox,
   handlePoint,
   hitTest,
   linearPoints,
@@ -36,6 +37,7 @@ import {
 import { guideLines, guideTargets, matchGuides, type GuideLine } from '../../domain/guides';
 import { recognizeStroke } from '../../domain/recognize';
 import { pyramidRowAt } from '../../domain/render';
+import { onPaper } from '../../domain/paper';
 import { makeBinding, syncBindings } from '../../domain/bindings';
 import type { Bounds, Element, Point, Tool, LinearElement, Viewport } from '../../domain/types';
 import type { MessageKey } from '../../i18n';
@@ -55,13 +57,15 @@ import { CURSOR_CONNECT, CURSOR_PRECISE, stageCursor, type StageMode } from './c
 type Interaction =
   | { kind: 'none' }
   | { kind: 'pan'; clientStart: Point; vpStart: Viewport }
-  | { kind: 'marquee'; start: Point; base: string[] }
+  | { kind: 'marquee'; start: Point; clientStart: Point; base: string[]; started: boolean }
   | {
       kind: 'move';
       start: Point;
       ids: string[];
       originals: SceneShapes;
       started: boolean;
+      /** The selection when the press turns out to be a tap, where it differs. */
+      onTap: string[] | null;
       /** Box of the selection at drag start, and what it may line up with. */
       box: Bounds | null;
       targets: Bounds[];
@@ -114,6 +118,16 @@ const isEditableTarget = (target: EventTarget | null): boolean => {
 
 const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 
+/** How far a press may wander, in screen pixels, and still count as a tap. */
+const TAP_SLOP = 10;
+const TAP_MS = 350;
+/** The hand often brushes the glass as the pen lifts, so taps right after it are ignored. */
+const TAP_AFTER_PEN_MS = 250;
+/** A second tap within this time belongs to the first one. */
+const DOUBLE_TAP_MS = 500;
+/** Contacts wider than this are the side of a hand, not a fingertip. */
+const PALM_WIDTH = 90;
+
 const constrainAngle = (start: Point, end: Point): Point => {
   const angle = Math.atan2(end.y - start.y, end.x - start.x);
   const step = Math.PI / 4;
@@ -123,12 +137,16 @@ const constrainAngle = (start: Point, end: Point): Point => {
 };
 
 // Viewport changes and hover feedback must not rerender every stroke.
-const BoardInk = memo(function BoardInk({ elements, order }: SceneShapes) {
+const BoardInk = memo(function BoardInk({
+  elements,
+  order,
+  white,
+}: SceneShapes & { white: boolean }) {
   return (
     <g id="board-ink">
       {order.map((id) => {
         const el = elements[id];
-        return el && !el.hidden ? <ElementView key={id} el={el} /> : null;
+        return el && !el.hidden ? <ElementView key={id} el={white ? onPaper(el) : el} /> : null;
       })}
     </g>
   );
@@ -142,6 +160,7 @@ export function CanvasStage() {
   const hoveredId = useStore((s) => s.hoveredId);
   const editingId = useStore((s) => s.editingId);
   const theme = useStore((s) => s.theme);
+  const white = useStore((s) => s.whiteBoard);
   const ink = useStore((s) => s.penColor) ?? inkForTheme(theme);
   const width = useStore((s) => s.penWidth);
   const filled = useStore((s) => s.penFill);
@@ -158,9 +177,15 @@ export function CanvasStage() {
   const interaction = useRef<Interaction>({ kind: 'none' });
   const draftRef = useRef<Element | null>(null);
   const [spaceHeld, setSpaceHeld] = useState(false);
-  const lastPenAt = useRef(0);
+  // Compared with other events' own time stamps: on a busy board the handlers run late, and
+  // a quick tap must not look like a long press because of that.
+  const lastPenAt = useRef(-Infinity);
   const activePenId = useRef<number | null>(null);
   const touchPoints = useRef(new Map<number, Point>());
+  /** A finger that may turn out to be a tap, on a device where fingers otherwise pan. */
+  const fingerTap = useRef<{ id: number; at: number; client: Point } | null>(null);
+  /** When a finger tap put a drawing tool away. */
+  const putAwayAt = useRef(-Infinity);
   const pinchRef = useRef<{
     startDist: number;
     startZoom: number;
@@ -440,6 +465,62 @@ export function CanvasStage() {
     return null;
   };
 
+  /**
+   * The selection after pressing an element. Pressing one that is already selected keeps
+   * all of them, since a drag may follow and move them together. If it stays a tap, it
+   * takes that element out while picking several, and otherwise singles it out.
+   */
+  const pressSelection = (hit: Element, additive: boolean) => {
+    const { doc: board, selection: selected } = useStore.getState();
+    const own = expandGroups({ elements: board!.elements, order: board!.order }, [hit.id]);
+    if (!selected.includes(hit.id)) {
+      return { ids: additive ? [...new Set([...selected, ...own])] : own, onTap: null };
+    }
+    const others = selected.filter((id) => !own.includes(id));
+    if (additive) return { ids: selected, onTap: others };
+    // A group member picked on its own (double-click, layer list) stays on its own.
+    return { ids: selected, onTap: others.length > 0 ? own : null };
+  };
+
+  const placeText = (world: Point) => {
+    const state = useStore.getState();
+    const text = createText(world.x, world.y - 10, '', penStyle(), state.textSize);
+    state.setTool('select');
+    state.addElementsCommit([text], { select: true });
+    state.setEditing(text.id);
+  };
+
+  /** A formula is typed into a dialog first, then placed where the user clicked. */
+  const placeFormula = (world: Point) => {
+    const state = useStore.getState();
+    state.setTool('select');
+    state.openFormulaDialog({ x: world.x, y: world.y });
+  };
+
+  /**
+   * On a pen device fingers pan, so a finger tap is free to mean "select": it picks what it
+   * lands on, and on empty space it puts the drawing tool away or clears the selection.
+   */
+  const tapWithFinger = (world: Point, at: number) => {
+    const state = useStore.getState();
+    if (!state.doc) return;
+    if (state.tool === 'text') return placeText(world);
+    if (state.tool === 'formula') return placeFormula(world);
+    const hit = hitTest(state.doc.elements, state.doc.order, world, worldTolerance(14));
+    if (state.tool !== 'select') {
+      putAwayAt.current = at;
+      state.setTool('select');
+      if (!hit) state.announce(t('store.fingerToSelect'));
+    }
+    if (!hit) {
+      state.clearSelection();
+      state.setMultiSelect(false);
+      return;
+    }
+    const { ids, onTap } = pressSelection(hit, state.multiSelect);
+    state.select(onTap ?? ids);
+  };
+
   const eraseAt = (world: Point) => {
     const state = useStore.getState();
     const current = interaction.current;
@@ -463,7 +544,8 @@ export function CanvasStage() {
     const isPen = event.pointerType === 'pen';
     const isTouch = event.pointerType === 'touch';
     if (isPen) {
-      lastPenAt.current = Date.now();
+      fingerTap.current = null;
+      lastPenAt.current = event.timeStamp;
       activePenId.current = event.pointerId;
       if (!state.penDetected) {
         state.notePenDetected();
@@ -477,6 +559,7 @@ export function CanvasStage() {
       touchPoints.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
       if (touchPoints.current.size >= 2) {
         event.preventDefault();
+        fingerTap.current = null;
         clearSnapWatch();
         snappedRef.current = false;
         updateDraft(null);
@@ -487,10 +570,24 @@ export function CanvasStage() {
         setMode('pan');
         return;
       }
-      const penRecent = Date.now() - lastPenAt.current < 900;
-      if (penRecent) return;
       // Once a pen has been used on this device, fingers stop drawing and pan instead.
       const penTakesOver = state.penOnly || (state.palmRejection && state.penDetected);
+      const sincePen = event.timeStamp - lastPenAt.current;
+      if (
+        penTakesOver &&
+        state.fingerSelect &&
+        !state.editingId &&
+        sincePen > TAP_AFTER_PEN_MS &&
+        Math.max(event.width, event.height) < PALM_WIDTH
+      ) {
+        fingerTap.current = {
+          id: event.pointerId,
+          at: event.timeStamp,
+          client: { x: event.clientX, y: event.clientY },
+        };
+      }
+      const penRecent = sincePen < 900;
+      if (penRecent) return;
       if (penTakesOver) {
         event.preventDefault();
         stage.setPointerCapture(event.pointerId);
@@ -582,13 +679,11 @@ export function CanvasStage() {
         return;
       }
 
+      const additive = event.shiftKey || state.multiSelect;
       const hit = hitTest(state.doc.elements, state.doc.order, world, worldTolerance(6));
       if (hit) {
         const originals = { elements: state.doc.elements, order: state.doc.order };
-        // An element already picked on its own (double-click, layer list) stays on its own.
-        const picked = state.selection.includes(hit.id)
-          ? state.selection
-          : expandGroups(originals, event.shiftKey ? [...state.selection, hit.id] : [hit.id]);
+        const { ids: picked, onTap } = pressSelection(hit, additive);
         state.select(picked);
         interaction.current = {
           kind: 'move',
@@ -596,6 +691,7 @@ export function CanvasStage() {
           ids: picked,
           originals,
           started: false,
+          onTap,
           box: null,
           targets: [],
         };
@@ -606,11 +702,13 @@ export function CanvasStage() {
       interaction.current = {
         kind: 'marquee',
         start: world,
-        base: event.shiftKey ? [...state.selection] : [],
+        clientStart: { x: event.clientX, y: event.clientY },
+        base: additive ? [...state.selection] : [],
+        started: false,
       };
       setMode('marquee');
       setMarquee({ x: world.x, y: world.y, w: 0, h: 0 });
-      if (!event.shiftKey) state.clearSelection();
+      if (!additive) state.clearSelection();
       return;
     }
 
@@ -622,10 +720,8 @@ export function CanvasStage() {
     }
 
     if (state.tool === 'formula') {
-      // A formula is typed into a dialog first, then placed where the user clicked.
       event.preventDefault();
-      state.setTool('select');
-      state.openFormulaDialog({ x: world.x, y: world.y });
+      placeFormula(world);
       return;
     }
 
@@ -633,10 +729,7 @@ export function CanvasStage() {
       // Keep the browser from focusing the stage on this same mousedown, which
       // would blur the inline editor the moment it mounts.
       event.preventDefault();
-      const text = createText(world.x, world.y - 10, '', penStyle(), state.textSize);
-      state.setTool('select');
-      state.addElementsCommit([text], { select: true });
-      state.setEditing(text.id);
+      placeText(world);
       return;
     }
 
@@ -674,7 +767,8 @@ export function CanvasStage() {
     // A pen that hovers (Bluetooth stylus held above the glass) is enough to switch
     // palm rejection on, so the hand is ignored before the first stroke.
     if (event.pointerType === 'pen') {
-      lastPenAt.current = Date.now();
+      fingerTap.current = null;
+      lastPenAt.current = event.timeStamp;
       if (!state.penDetected && state.palmRejection) {
         state.notePenDetected();
         state.announce(t('store.penDetected'));
@@ -684,6 +778,12 @@ export function CanvasStage() {
     if (event.pointerType === 'touch') {
       if (activePenId.current !== null) return;
       touchPoints.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (
+        fingerTap.current &&
+        distance(fingerTap.current.client, { x: event.clientX, y: event.clientY }) > TAP_SLOP
+      ) {
+        fingerTap.current = null;
+      }
       if (pinchRef.current && touchPoints.current.size >= 2) {
         const stage = stageRef.current;
         const points = [...touchPoints.current.values()];
@@ -719,6 +819,9 @@ export function CanvasStage() {
     }
 
     if (interactionState.kind === 'marquee') {
+      const client = { x: event.clientX, y: event.clientY };
+      if (!interactionState.started && distance(interactionState.clientStart, client) < 4) return;
+      interactionState.started = true;
       const rect = {
         x: Math.min(interactionState.start.x, world.x),
         y: Math.min(interactionState.start.y, world.y),
@@ -726,20 +829,7 @@ export function CanvasStage() {
         h: Math.abs(world.y - interactionState.start.y),
       };
       setMarquee(rect);
-      const hits: string[] = [];
-      for (const id of state.doc.order) {
-        const el = state.doc.elements[id];
-        if (!el || el.hidden || el.locked) continue;
-        const b = elementBounds(el);
-        if (
-          b.x < rect.x + rect.w &&
-          b.x + b.w > rect.x &&
-          b.y < rect.y + rect.h &&
-          b.y + b.h > rect.y
-        ) {
-          hits.push(id);
-        }
-      }
+      const hits = elementsInBox(state.doc.elements, state.doc.order, rect);
       const shapesNow = { elements: state.doc.elements, order: state.doc.order };
       state.select(expandGroups(shapesNow, [...new Set([...interactionState.base, ...hits])]));
       return;
@@ -1038,6 +1128,15 @@ export function CanvasStage() {
       activePenId.current = null;
     }
 
+    const tap = fingerTap.current;
+    const lifted = tap !== null && tap.id === event.pointerId;
+    const tapped =
+      lifted &&
+      event.type === 'pointerup' &&
+      event.timeStamp - tap.at < TAP_MS &&
+      activePenId.current === null;
+    if (lifted) fingerTap.current = null;
+
     clearSnapWatch();
     if (event.pointerType === 'touch') {
       if (activePenId.current !== null) return;
@@ -1084,8 +1183,19 @@ export function CanvasStage() {
     if (stageRef.current?.hasPointerCapture(event.pointerId)) {
       stageRef.current.releasePointerCapture(event.pointerId);
     }
+    if (tapped) {
+      // Undo the pixel or two the board slid while the finger was down.
+      if (interactionState.kind === 'pan') state.setViewport(interactionState.vpStart);
+      tapWithFinger(world, event.timeStamp);
+    }
     if (interactionState.kind === 'move' && interactionState.started) {
       state.announce(t('store.movedElements'));
+    } else if (interactionState.kind === 'move' && interactionState.onTap) {
+      state.select(interactionState.onTap);
+    }
+    if (interactionState.kind === 'marquee' && !interactionState.started && state.multiSelect) {
+      state.clearSelection();
+      state.setMultiSelect(false);
     }
     if (interactionState.kind === 'resize' && interactionState.started) {
       state.announce(t('store.resizedElements'));
@@ -1094,7 +1204,10 @@ export function CanvasStage() {
 
   const onDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
     const state = useStore.getState();
-    if (!state.doc || state.tool !== 'select') return;
+    // Two quick taps on neighbouring lines while picking several are not a double-click.
+    if (!state.doc || state.tool !== 'select' || state.multiSelect) return;
+    // The first tap only put the pen away; the second must not open a text box right after it.
+    if (event.timeStamp - putAwayAt.current < DOUBLE_TAP_MS) return;
     const world = worldFromEvent(event);
     const hit = hitTest(state.doc.elements, state.doc.order, world, worldTolerance(8));
     if (hit) {
@@ -1118,9 +1231,7 @@ export function CanvasStage() {
       }
       return;
     }
-    const text = createText(world.x, world.y - 10, '', penStyle(), useStore.getState().textSize);
-    state.addElementsCommit([text], { select: true });
-    state.setEditing(text.id);
+    placeText(world);
   };
 
   useEffect(() => {
@@ -1159,6 +1270,7 @@ export function CanvasStage() {
     stage.addEventListener('wheel', onWheel, { passive: false });
     return () => stage.removeEventListener('wheel', onWheel);
   }, [loading, docPresent]);
+
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1256,8 +1368,8 @@ export function CanvasStage() {
 
         <svg className="world-layer" aria-hidden="true">
           <g transform={`translate(${vp.x} ${vp.y}) scale(${vp.zoom})`}>
-            <BoardInk elements={doc.elements} order={doc.order} />
-            {draft ? <ElementView el={draft} preview /> : null}
+            <BoardInk elements={doc.elements} order={doc.order} white={white} />
+            {draft ? <ElementView el={white ? onPaper(draft) : draft} preview /> : null}
           </g>
         </svg>
 

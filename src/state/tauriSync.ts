@@ -26,28 +26,35 @@ async function invokeCommand<T>(command: string, args?: Record<string, unknown>)
   return invoke<T>(command, args);
 }
 
-export async function hostSyncStart(payload: string, trustedNetwork: boolean): Promise<SyncHostInfo> {
-  return invokeCommand<SyncHostInfo>('sync_start', { payload, trustedNetwork });
+/** What peers sent since the last look, and who paired last. */
+export interface SyncNews {
+  incoming: string[];
+  appends: string[];
+  peer: string | null;
+}
+
+export async function hostSyncStart(payload: string, boards: string, trustedNetwork: boolean): Promise<SyncHostInfo> {
+  return invokeCommand<SyncHostInfo>('sync_start', { payload, boards, trustedNetwork });
 }
 
 export async function hostSyncCodeActive(): Promise<boolean> {
   return invokeCommand<boolean>('sync_code_active');
 }
 
+export async function syncDisconnect(): Promise<void> {
+  return invokeCommand<void>('sync_disconnect');
+}
+
 export async function hostSyncSetPayload(payload: string): Promise<void> {
   await invokeCommand<void>('sync_set_payload', { payload });
 }
 
-export async function hostSyncSetBoards(boards: string, name?: string): Promise<void> {
-  await invokeCommand<void>('sync_set_boards', { boards, name });
+export async function hostSyncSetBoards(boards: string): Promise<void> {
+  await invokeCommand<void>('sync_set_boards', { boards });
 }
 
-export async function hostSyncTakeIncoming(): Promise<string[]> {
-  return invokeCommand<string[]>('sync_take_incoming');
-}
-
-export async function hostSyncTakeAppends(): Promise<string[]> {
-  return invokeCommand<string[]>('sync_take_appends');
+export async function hostSyncPoll(): Promise<SyncNews> {
+  return invokeCommand<SyncNews>('sync_poll');
 }
 
 export async function hostSyncStop(): Promise<void> {
@@ -67,20 +74,27 @@ export async function syncDiscover(trustedNetwork: boolean): Promise<DiscoveredH
   return invokeCommand<DiscoveredHost[]>('sync_discover', { trustedNetwork });
 }
 
-/** Reads the host's board list so the joining device can pick a destination. */
-export async function syncListBoards(address: string, code: string, trustedNetwork: boolean): Promise<PeerBoard[]> {
+/** The host's name (empty on older versions) and its boards. */
+export async function syncListBoards(
+  address: string,
+  code: string,
+  trustedNetwork: boolean,
+): Promise<{ device: string; boards: PeerBoard[] }> {
   const raw = await invokeCommand<string>('sync_list_boards', { url: address, code, trustedNetwork });
-  try {
-    const parsed = JSON.parse(raw) as { boards?: unknown };
-    if (!Array.isArray(parsed.boards)) return [];
-    return parsed.boards.filter((entry): entry is PeerBoard => {
+  const parsed = JSON.parse(raw) as { device?: unknown; boards?: unknown };
+  const list: unknown[] = Array.isArray(parsed.boards) ? parsed.boards : [];
+  return {
+    device: typeof parsed.device === 'string' ? parsed.device : '',
+    boards: list.filter((entry): entry is PeerBoard => {
       if (!entry || typeof entry !== 'object') return false;
       const board = entry as Partial<PeerBoard>;
-      return typeof board.id === 'string' && typeof board.name === 'string';
-    });
-  } catch {
-    return [];
-  }
+      return (
+        typeof board.id === 'string' &&
+        typeof board.name === 'string' &&
+        typeof board.updatedAt === 'string'
+      );
+    }),
+  };
 }
 
 /** Sends one board's content to a named board on the host. */
@@ -151,7 +165,8 @@ export async function takeStartupFile(): Promise<StartupFile | null> {
   }
 }
 
-export function syncErrorKey(error: unknown): string | null {  const message = error instanceof Error ? error.message : String(error);
+export function syncErrorKey(error: unknown): string | null {
+  const message = error instanceof Error ? error.message : String(error);
   if (
     message.includes('unreachable') ||
     message.includes('bad-address') ||

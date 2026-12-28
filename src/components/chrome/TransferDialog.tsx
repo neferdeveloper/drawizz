@@ -63,7 +63,7 @@ export function TransferDialog() {
         <label className="transfer-field">
           <span className="control-label">{t('transfer.boardLabel')}</span>
           <select
-            className="sync-input sync-select"
+            className="sync-input"
             value={boardId}
             onChange={(event) => setBoardId(event.target.value)}
             aria-label={t('transfer.boardLabel')}

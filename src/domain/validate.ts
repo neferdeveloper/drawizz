@@ -11,7 +11,8 @@ export { isSafeColor } from './color';
 
 const MAX_COORD = 1_000_000;
 const MAX_POINTS = 5000;
-const MAX_TOTAL_POINTS = 250_000;
+/** Room for a board filled with `LIMITS.maxElements` pen strokes of a hundred points each. */
+const MAX_TOTAL_POINTS = 500_000;
 
 const colorSchema = z.string().refine(isSafeColor, { message: 'must be a plain CSS color' });
 

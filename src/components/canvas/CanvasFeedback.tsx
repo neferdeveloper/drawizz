@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Copy,
   Group,
+  ListChecks,
   Lock,
   LockOpen,
   PencilLine,
@@ -27,7 +28,17 @@ export function SelectionActions({ bounds, vp }: { bounds: Bounds; vp: Viewport 
   const canvas = useStore((s) => s.canvasSize);
   const rail = useStore((s) => s.railMode);
   const focus = useStore((s) => s.focusMode);
+  const multi = useStore((s) => s.multiSelect);
   const t = useT();
+  // Touch buttons and longer labels change the width, and the bar must stay on the canvas.
+  const [half, setHalf] = useState(124);
+  const observer = useRef<ResizeObserver | null>(null);
+  const tools = useCallback((node: HTMLDivElement | null) => {
+    observer.current?.disconnect();
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    observer.current = new ResizeObserver(() => setHalf(node.offsetWidth / 2 + 5));
+    observer.current.observe(node);
+  }, []);
   if (!el || focus || !canvas.w) return null;
   const single = selection.length === 1;
   const canEdit = single && !el.locked && el.type !== 'image' && el.type !== 'freehand';
@@ -49,18 +60,25 @@ export function SelectionActions({ bounds, vp }: { bounds: Bounds; vp: Viewport 
       style={{
         top: y,
         left: Math.max(
-          Math.min(canvas.w / 2, rail === 'floating' ? 181 : 125),
-          Math.min(canvas.w - 124, (left + right) / 2),
+          Math.min(canvas.w / 2, half + (rail === 'floating' ? 57 : 1)),
+          Math.min(canvas.w - half, (left + right) / 2),
         ),
       }}
       role="group"
       aria-label={t('motion.actions')}
     >
-      <div className="selection-tools">
+      <div className="selection-tools" ref={tools}>
         <span className="selection-kind">
           {single ? elementTypeLabel(el.type, t) : t.count('element', selection.length)}
         </span>
-        {canEdit && (
+        <IconButton
+          label={t('multi.start')}
+          active={multi}
+          onClick={() => state().setMultiSelect(!multi)}
+        >
+          <ListChecks size={17} />
+        </IconButton>
+        {canEdit && !multi && (
           <IconButton label={t('motion.edit')} onClick={() => state().setEditing(el.id)}>
             <PencilLine size={16} />
           </IconButton>
@@ -109,6 +127,7 @@ export function CanvasFeedback() {
   const focus = useStore((s) => s.focusMode);
   const announcement = useStore((s) => s.announcement);
   const editing = useStore((s) => s.editingId);
+  const multi = useStore((s) => s.multiSelect);
   const allHidden = useStore(
     (s) => !!s.doc?.order.length && s.doc.order.every((id) => s.doc!.elements[id]?.hidden),
   );
@@ -157,8 +176,22 @@ export function CanvasFeedback() {
           <b>{t('layers.showAll')}</b>
         </button>
       )}
-      <div className="canvas-feedback" data-visible={visible || drawing}>
-        {visible || (!drawing && lastReceipt) ? (
+      <div className="canvas-feedback" data-visible={visible || drawing || multi}>
+        {!visible && multi ? (
+          <span className="tool-guide" key="multi">
+            <ListChecks size={15} />
+            <b>{t('multi.title')}</b>
+            <span>{t('multi.hint')}</span>
+            <button
+              type="button"
+              aria-label={t('multi.done')}
+              title={t('multi.done')}
+              onClick={() => useStore.getState().setMultiSelect(false)}
+            >
+              <X size={14} />
+            </button>
+          </span>
+        ) : visible || (!drawing && lastReceipt) ? (
           <span className="canvas-receipt" aria-hidden="true" key={announcement.nonce}>
             <Check size={15} />
             {announcement.text}

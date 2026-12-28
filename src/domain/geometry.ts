@@ -3,6 +3,7 @@ import {
   type Bounds,
   type Element,
   type FormulaElement,
+  type FreehandElement,
   type LinearElement,
   type Point,
   type ShapeElement,
@@ -68,6 +69,12 @@ export function linearPoints(el: LinearElement): Point[] {
   return el.points.map((p) => ({ x: el.x + p.x, y: el.y + p.y }));
 }
 
+/** A pen stroke in board space, turned the way it is drawn. */
+export function freehandPoints(el: FreehandElement): Point[] {
+  const center = { x: el.x + el.w / 2, y: el.y + el.h / 2 };
+  return el.points.map((p) => rotatePoint({ x: el.x + p.x, y: el.y + p.y }, center, el.angle));
+}
+
 export function linearBounds(el: LinearElement): Bounds {
   const pts = linearPoints(el);
   if (pts.length === 0) return { x: el.x, y: el.y, w: 0, h: 0 };
@@ -93,14 +100,11 @@ export function elementBounds(el: Element): Bounds {
   if (el.type === 'freehand') {
     // Derive the box from the points themselves: older boards can carry an inflated
     // x/y/w/h left behind by the freehand factory, which broke selection boxes.
-    const center = elementCenter(el);
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
-    for (const p of el.points) {
-      const abs = { x: el.x + p.x, y: el.y + p.y };
-      const q = el.angle === 0 ? abs : rotatePoint(abs, center, el.angle);
+    for (const q of freehandPoints(el)) {
       minX = Math.min(minX, q.x);
       minY = Math.min(minY, q.y);
       maxX = Math.max(maxX, q.x);
@@ -145,6 +149,41 @@ export function boundsOfElements(elements: Element[]): Bounds | null {
 
 export function intersects(a: Bounds, b: Bounds): boolean {
   return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+/** True when `inner` lies completely within `outer`. */
+export function containsBounds(outer: Bounds, inner: Bounds): boolean {
+  return (
+    inner.x >= outer.x &&
+    inner.y >= outer.y &&
+    inner.x + inner.w <= outer.x + outer.w &&
+    inner.y + inner.h <= outer.y + outer.h
+  );
+}
+
+/** True when any part of a segment lies in the box (Liang–Barsky clipping). */
+export function segmentTouchesBounds(a: Point, b: Point, box: Bounds): boolean {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  let enter = 0;
+  let leave = 1;
+  const edges: Array<[number, number]> = [
+    [-dx, a.x - box.x],
+    [dx, box.x + box.w - a.x],
+    [-dy, a.y - box.y],
+    [dy, box.y + box.h - a.y],
+  ];
+  for (const [step, room] of edges) {
+    if (step === 0) {
+      if (room < 0) return false;
+      continue;
+    }
+    const at = room / step;
+    if (step < 0) enter = Math.max(enter, at);
+    else leave = Math.min(leave, at);
+    if (enter > leave) return false;
+  }
+  return true;
 }
 
 export function containsPoint(b: Bounds, p: Point): boolean {
@@ -314,8 +353,7 @@ export function hitDistance(el: Element, p: Point): number {
     return distanceToPolyline(p, linearPoints(el)) - el.style.strokeWidth / 2;
   }
   if (el.type === 'freehand') {
-    const pts = el.points.map((pt) => ({ x: el.x + pt.x, y: el.y + pt.y }));
-    return distanceToPolyline(p, pts) - el.style.strokeWidth / 2;
+    return distanceToPolyline(p, freehandPoints(el)) - el.style.strokeWidth / 2;
   }
   if (el.type === 'text' || el.type === 'image' || el.type === 'formula') {
     const local = rotatePoint(p, elementCenter(el), -el.angle);
@@ -351,6 +389,83 @@ export function hitTest(
     }
   }
   return best;
+}
+
+/** The ink of an element as points in board space, and whether it encloses an area. */
+function elementOutline(el: Element): { points: Point[]; closed: boolean } {
+  if (isLinear(el)) return { points: linearPoints(el), closed: false };
+  if (el.type === 'freehand') return { points: freehandPoints(el), closed: false };
+  const cx = el.x + el.w / 2;
+  const cy = el.y + el.h / 2;
+  let points: Point[];
+  if (el.type === 'ellipse') {
+    points = Array.from({ length: 40 }, (_, i) => {
+      const angle = (i / 40) * Math.PI * 2;
+      return { x: cx + (Math.cos(angle) * el.w) / 2, y: cy + (Math.sin(angle) * el.h) / 2 };
+    });
+  } else if (el.type === 'diamond') {
+    points = [
+      { x: cx, y: el.y },
+      { x: el.x + el.w, y: cy },
+      { x: cx, y: el.y + el.h },
+      { x: el.x, y: cy },
+    ];
+  } else if (el.type === 'star') {
+    points = starVertices(el);
+  } else if (el.type === 'polygon') {
+    points = polygonVertices(el);
+  } else if (el.type === 'pyramid') {
+    points = [
+      { x: cx, y: el.y },
+      { x: el.x + el.w, y: el.y + el.h },
+      { x: el.x, y: el.y + el.h },
+    ];
+  } else {
+    points = [
+      { x: el.x, y: el.y },
+      { x: el.x + el.w, y: el.y },
+      { x: el.x + el.w, y: el.y + el.h },
+      { x: el.x, y: el.y + el.h },
+    ];
+  }
+  const center = { x: cx, y: cy };
+  return { points: points.map((p) => rotatePoint(p, center, el.angle)), closed: true };
+}
+
+/** True when the drawn line or area of an element reaches into the box, not just its frame. */
+export function inkTouchesBounds(el: Element, box: Bounds): boolean {
+  const pad = el.style.strokeWidth / 2;
+  const area = { x: box.x - pad, y: box.y - pad, w: box.w + pad * 2, h: box.h + pad * 2 };
+  const { points, closed } = elementOutline(el);
+  if (points.length === 0) return false;
+  if (points.length === 1) return containsPoint(area, points[0]!);
+  for (let i = 1; i < points.length; i += 1) {
+    if (segmentTouchesBounds(points[i - 1]!, points[i]!, area)) return true;
+  }
+  if (!closed) return false;
+  if (segmentTouchesBounds(points[points.length - 1]!, points[0]!, area)) return true;
+  return pointInPolygon({ x: box.x, y: box.y }, points);
+}
+
+/**
+ * What a selection box picks up. Elements that fit completely inside win on their own, so
+ * a box drawn around two strokes does not drag along neighbours it only clips. When nothing
+ * fits inside, the box picks whatever its area really touches.
+ */
+export function elementsInBox(
+  elements: Record<string, Element>,
+  order: string[],
+  box: Bounds,
+): string[] {
+  const inside: string[] = [];
+  const touched: string[] = [];
+  for (const id of order) {
+    const el = elements[id];
+    if (!el || el.hidden || el.locked) continue;
+    if (containsBounds(box, elementBounds(el))) inside.push(id);
+    else if (inside.length === 0 && inkTouchesBounds(el, box)) touched.push(id);
+  }
+  return inside.length > 0 ? inside : touched;
 }
 
 export type Handle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';

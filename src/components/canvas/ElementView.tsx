@@ -241,6 +241,11 @@ export function ElementView({ el, preview = false }: { el: Element; preview?: bo
     return (
       <path
         d={freehandPath(el)}
+        transform={
+          el.angle === 0
+            ? undefined
+            : `rotate(${(el.angle * 180) / Math.PI} ${el.x + el.w / 2} ${el.y + el.h / 2})`
+        }
         fill="none"
         stroke={el.style.stroke}
         strokeWidth={el.style.strokeWidth}
