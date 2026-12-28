@@ -26,8 +26,12 @@ async function invokeCommand<T>(command: string, args?: Record<string, unknown>)
   return invoke<T>(command, args);
 }
 
-export async function hostSyncStart(payload: string): Promise<SyncHostInfo> {
-  return invokeCommand<SyncHostInfo>('sync_start', { payload });
+export async function hostSyncStart(payload: string, trustedNetwork: boolean): Promise<SyncHostInfo> {
+  return invokeCommand<SyncHostInfo>('sync_start', { payload, trustedNetwork });
+}
+
+export async function hostSyncCodeActive(): Promise<boolean> {
+  return invokeCommand<boolean>('sync_code_active');
 }
 
 export async function hostSyncSetPayload(payload: string): Promise<void> {
@@ -50,22 +54,22 @@ export async function hostSyncStop(): Promise<void> {
   await invokeCommand<void>('sync_stop');
 }
 
-export async function syncPull(address: string, code: string): Promise<string> {
-  return invokeCommand<string>('sync_pull', { url: address, code });
+export async function syncPull(address: string, code: string, trustedNetwork: boolean): Promise<string> {
+  return invokeCommand<string>('sync_pull', { url: address, code, trustedNetwork });
 }
 
-export async function syncPush(address: string, code: string, payload: string): Promise<void> {
-  await invokeCommand<void>('sync_push', { url: address, code, payload });
+export async function syncPush(address: string, code: string, payload: string, trustedNetwork: boolean): Promise<void> {
+  await invokeCommand<void>('sync_push', { url: address, code, payload, trustedNetwork });
 }
 
 /** Broadcasts on the LAN and returns every Drawizz host that answered. */
-export async function syncDiscover(): Promise<DiscoveredHost[]> {
-  return invokeCommand<DiscoveredHost[]>('sync_discover');
+export async function syncDiscover(trustedNetwork: boolean): Promise<DiscoveredHost[]> {
+  return invokeCommand<DiscoveredHost[]>('sync_discover', { trustedNetwork });
 }
 
 /** Reads the host's board list so the joining device can pick a destination. */
-export async function syncListBoards(address: string, code: string): Promise<PeerBoard[]> {
-  const raw = await invokeCommand<string>('sync_list_boards', { url: address, code });
+export async function syncListBoards(address: string, code: string, trustedNetwork: boolean): Promise<PeerBoard[]> {
+  const raw = await invokeCommand<string>('sync_list_boards', { url: address, code, trustedNetwork });
   try {
     const parsed = JSON.parse(raw) as { boards?: unknown };
     if (!Array.isArray(parsed.boards)) return [];
@@ -84,8 +88,9 @@ export async function syncAppend(
   address: string,
   code: string,
   payload: string,
+  trustedNetwork: boolean,
 ): Promise<void> {
-  await invokeCommand<void>('sync_append', { url: address, code, payload });
+  await invokeCommand<void>('sync_append', { url: address, code, payload, trustedNetwork });
 }
 
 /** Opens the board data folder or the install folder in File Explorer. */

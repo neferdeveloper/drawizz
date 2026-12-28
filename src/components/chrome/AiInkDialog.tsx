@@ -46,7 +46,7 @@ function testStrokes(): DrawnStroke[] {
 /**
  * The AI handwriting model settings.
  *
- * The key lives in this device's storage only and is never sent anywhere except the
+ * The key lives in this app session only and is never sent anywhere except the
  * provider's own endpoint. "Test" is not decoration: a key that is saved but wrong would
  * otherwise show up as a failed recognition later, when the user is mid-formula.
  */
@@ -107,6 +107,7 @@ export function AiInkDialog() {
     setConfig((current) => ({
       ...current,
       provider,
+      apiKey: '', // Never send one provider's credential to another.
       // A model name only means something to one provider: keeping "gemini-2.5-flash"
       // after switching to a custom server is how a setup fails with a confusing 404.
       model: next.model,
@@ -153,7 +154,9 @@ export function AiInkDialog() {
   };
 
   const clear = () => {
-    setConfig((current) => ({ ...current, apiKey: '' }));
+    const cleared = { ...config, apiKey: '' };
+    saveAiConfig(cleared);
+    setConfig(cleared);
     setStatus('idle');
     setMessage('');
   };
@@ -266,7 +269,7 @@ export function AiInkDialog() {
               spellCheck={false}
               value={config.baseUrl}
               placeholder="https://sunucu/v1"
-              onChange={(event) => setConfig((current) => ({ ...current, baseUrl: event.target.value }))}
+              onChange={(event) => setConfig((current) => ({ ...current, baseUrl: event.target.value, apiKey: '' }))}
             />
             <span className="ai-hint">{t('ai.baseUrlHint')}</span>
           </label>

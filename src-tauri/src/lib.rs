@@ -3,14 +3,31 @@ use serde::Serialize;
 use std::io::Read;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 // The HTTP surface uses `drawizz-sync` paths and the `x-drawizz-token` header; the old
-// `draviz` spellings are still accepted so a tablet on an older build can still pair.
+// `draviz` spellings are still accepted. Both devices must update to reuse one-time credentials.
 
 const MAX_BODY: usize = 12 * 1024 * 1024;
-const MAX_ATTEMPTS: u32 = 12;
+const MAX_ATTEMPTS: u32 = 5;
+const MAX_PAIR_BODY: usize = 1024;
+const MAX_METADATA_BODY: usize = 512 * 1024;
+const CODE_TTL: Duration = Duration::from_secs(120);
+const SESSION_TTL: Duration = Duration::from_secs(600);
+
+struct HostSession {
+    token: String,
+    peer: IpAddr,
+    expires: Instant,
+}
+
+fn local_peer(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_loopback(),
+    }
+}
 
 /// Fixed UDP port used only for "who is hosting on this Wi-Fi" beacons. The HTTP
 /// surface stays on an ephemeral port; this one is the well-known doorbell.
@@ -24,7 +41,8 @@ struct SyncData {
     incoming: Vec<String>,
     incoming_appends: Vec<String>,
     code: Option<String>,
-    token: Option<String>,
+    code_expires: Option<Instant>,
+    session: Option<HostSession>,
     attempts: u32,
     device_name: String,
 }
@@ -69,7 +87,7 @@ fn lan_ips() -> Vec<String> {
     if let Ok(interfaces) = local_ip_address::list_afinet_netifas() {
         for (_, ip) in interfaces {
             if let IpAddr::V4(v4) = ip {
-                if !v4.is_loopback() && !v4.is_link_local() {
+                if !v4.is_loopback() && local_peer(ip) {
                     let text = v4.to_string();
                     if !ips.contains(&text) {
                         ips.push(text);
@@ -80,7 +98,7 @@ fn lan_ips() -> Vec<String> {
     }
     if ips.is_empty() {
         if let Ok(ip) = local_ip_address::local_ip() {
-            ips.push(ip.to_string());
+            if local_peer(ip) { ips.push(ip.to_string()); }
         }
     }
     ips
@@ -107,20 +125,36 @@ fn token_of(request: &Request) -> Option<String> {
         .map(|header| header.value.as_str().to_string())
 }
 
-fn read_body(request: &mut Request) -> Result<String, String> {
+fn read_body(request: &mut Request, max: usize) -> Result<String, String> {
+    if request.body_length().is_some_and(|length| length > max) {
+        return Err("too-large".to_string());
+    }
     let mut body = String::new();
     request
         .as_reader()
-        .take(MAX_BODY as u64 + 1)
+        .take(max as u64 + 1)
         .read_to_string(&mut body)
         .map_err(|_| "unreadable".to_string())?;
-    if body.len() > MAX_BODY {
+    if body.len() > max {
         return Err("too-large".to_string());
     }
     Ok(body)
 }
 
+fn code_active(guard: &SyncData) -> bool {
+    guard.code.is_some() && guard.code_expires.is_some_and(|deadline| Instant::now() < deadline)
+}
+
+fn authorized(guard: &SyncData, token: &Option<String>, peer: IpAddr) -> bool {
+    guard.session.as_ref().zip(token.as_ref()).is_some_and(|(session, supplied)|
+        session.peer == peer && Instant::now() < session.expires && session.token == *supplied)
+}
+
 fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
+    let Some(peer) = request.remote_addr().map(|address| address.ip()).filter(|ip| local_peer(*ip)) else {
+        let _ = request.respond(json_response(403, "{\"error\":\"local-network-only\"}".into()));
+        return;
+    };
     let raw_path = request.url().split('?').next().unwrap_or("").to_string();
     // A tablet that has not updated yet still calls the old paths.
     let path = raw_path.replace("/draviz-sync/", "/drawizz-sync/");
@@ -138,7 +172,7 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
     }
 
     if path == "/drawizz-sync/pair" && method == Method::Post {
-        let body = match read_body(&mut request) {
+        let body = match read_body(&mut request, MAX_PAIR_BODY) {
             Ok(value) => value,
             Err(code) => {
                 let _ = request.respond(json_response(413, format!("{{\"error\":\"{code}\"}}")));
@@ -153,23 +187,31 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
             Ok(guard) => guard,
             Err(_) => return,
         };
-        let expected = guard.code.clone();
-        let matched = expected.as_deref() == Some(supplied.trim());
+        let matched = code_active(&guard) && guard.code.as_deref() == Some(supplied.trim());
         if matched {
             guard.attempts = 0;
+            // A successful pair consumes the short-lived PIN. Operations reuse this
+            // temporary, peer-bound token rather than presenting the PIN again.
+            guard.code = None;
+            guard.code_expires = None;
             let token = random_token();
-            guard.token = Some(token.clone());
+            guard.session = Some(HostSession { token: token.clone(), peer, expires: Instant::now() + SESSION_TTL });
+            drop(guard);
             let _ = request.respond(json_response(
                 200,
                 serde_json::json!({ "token": token }).to_string(),
             ));
             return;
         }
-        guard.attempts += 1;
-        if guard.attempts >= MAX_ATTEMPTS {
-            guard.code = None;
-            guard.token = None;
+        // Invalid requests after pairing cannot revoke an otherwise healthy session.
+        if code_active(&guard) {
+            guard.attempts = guard.attempts.saturating_add(1);
+            if guard.attempts >= MAX_ATTEMPTS {
+                guard.code = None;
+                guard.code_expires = None;
+            }
         }
+        drop(guard);
         let _ = request.respond(json_response(
             403,
             serde_json::json!({ "error": "bad-code" }).to_string(),
@@ -183,7 +225,7 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
             Ok(guard) => guard,
             Err(_) => return,
         };
-        let authorized = matches!((&guard.token, &token), (Some(expected), Some(supplied)) if expected == supplied);
+        let authorized = authorized(&guard, &token, peer);
         if !authorized {
             let _ = request.respond(json_response(
                 401,
@@ -223,7 +265,7 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
                 Ok(guard) => guard,
                 Err(_) => return,
             };
-            let authorized = matches!((&guard.token, &token), (Some(expected), Some(supplied)) if expected == supplied);
+            let authorized = authorized(&guard, &token, peer);
             if !authorized {
                 let _ = request.respond(json_response(
                     401,
@@ -232,7 +274,7 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
                 return;
             }
         }
-        let body = match read_body(&mut request) {
+        let body = match read_body(&mut request, MAX_BODY) {
             Ok(value) => value,
             Err(code) => {
                 let status = if code == "too-large" { 413 } else { 400 };
@@ -244,6 +286,11 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
             Ok(guard) => guard,
             Err(_) => return,
         };
+        if !authorized(&guard, &token, peer) {
+            drop(guard);
+            let _ = request.respond(json_response(401, "{\"error\":\"unauthorized\"}".into()));
+            return;
+        }
         if guard.incoming.len() >= 8 {
             guard.incoming.remove(0);
         }
@@ -263,7 +310,7 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
                 Ok(guard) => guard,
                 Err(_) => return,
             };
-            let authorized = matches!((&guard.token, &token), (Some(expected), Some(supplied)) if expected == supplied);
+            let authorized = authorized(&guard, &token, peer);
             if !authorized {
                 let _ = request.respond(json_response(
                     401,
@@ -272,7 +319,7 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
                 return;
             }
         }
-        let body = match read_body(&mut request) {
+        let body = match read_body(&mut request, MAX_BODY) {
             Ok(value) => value,
             Err(code) => {
                 let status = if code == "too-large" { 413 } else { 400 };
@@ -284,6 +331,11 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
             Ok(guard) => guard,
             Err(_) => return,
         };
+        if !authorized(&guard, &token, peer) {
+            drop(guard);
+            let _ = request.respond(json_response(401, "{\"error\":\"unauthorized\"}".into()));
+            return;
+        }
         if guard.incoming_appends.len() >= 16 {
             guard.incoming_appends.remove(0);
         }
@@ -300,7 +352,7 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
             Ok(guard) => guard,
             Err(_) => return,
         };
-        let authorized = matches!((&guard.token, &token), (Some(expected), Some(supplied)) if expected == supplied);
+        let authorized = authorized(&guard, &token, peer);
         if !authorized {
             let _ = request.respond(json_response(
                 401,
@@ -324,14 +376,19 @@ fn handle_request(mut request: Request, data: &Arc<Mutex<SyncData>>) {
 }
 
 fn start_server() -> Result<SyncRuntime, String> {
-    let server = Server::http("0.0.0.0:0").map_err(|error| error.to_string())?;
+    #[cfg(test)]
+    let loopback_test = std::env::var_os("DRAWIZZ_TEST_LOOPBACK").is_some();
+    #[cfg(not(test))]
+    let loopback_test = false;
+    let server = Server::http(if loopback_test { "127.0.0.1:0" } else { "0.0.0.0:0" })
+        .map_err(|error| error.to_string())?;
     let port = server
         .server_addr()
         .to_ip()
         .map(|addr| addr.port())
         .ok_or_else(|| "Could not determine sync port".to_string())?;
     let data = Arc::new(Mutex::new(SyncData::default()));
-    start_discovery(port, data.clone());
+    if !loopback_test { start_discovery(port, data.clone()); }
     let thread_data = data.clone();
     std::thread::spawn(move || {
         for request in server.incoming_requests() {
@@ -357,7 +414,7 @@ fn start_discovery(port: u16, data: Arc<Mutex<SyncData>>) {
                 Ok(pair) => pair,
                 Err(_) => continue,
             };
-            if &buf[..len] != DISCOVERY_PROBE {
+            if !local_peer(from.ip()) || &buf[..len] != DISCOVERY_PROBE {
                 continue;
             }
             let reply = {
@@ -365,8 +422,8 @@ fn start_discovery(port: u16, data: Arc<Mutex<SyncData>>) {
                     Ok(guard) => guard,
                     Err(_) => continue,
                 };
-                match guard.code {
-                    Some(_) => serde_json::json!({
+                if code_active(&guard) {
+                    serde_json::json!({
                         "app": "drawizz-sync",
                         "version": 1,
                         "name": if guard.device_name.is_empty() {
@@ -376,8 +433,9 @@ fn start_discovery(port: u16, data: Arc<Mutex<SyncData>>) {
                         },
                         "port": port,
                     })
-                    .to_string(),
-                    None => continue,
+                    .to_string()
+                } else {
+                    continue;
                 }
             };
             let _ = socket.send_to(reply.as_bytes(), from);
@@ -394,15 +452,18 @@ struct SyncInfo {
 }
 
 #[tauri::command]
-fn sync_start(payload: String) -> Result<SyncInfo, String> {
+fn sync_start(payload: String, trusted_network: bool) -> Result<SyncInfo, String> {
+    require_trusted_network(trusted_network)?;
     let runtime = runtime()?;
     let code = random_code();
     {
         let mut guard = runtime.data.lock().map_err(|_| "sync-busy".to_string())?;
         guard.payload = Some(payload);
         guard.incoming.clear();
+        guard.incoming_appends.clear();
         guard.code = Some(code.clone());
-        guard.token = None;
+        guard.code_expires = Some(Instant::now() + CODE_TTL);
+        guard.session = None;
         guard.attempts = 0;
     }
     Ok(SyncInfo {
@@ -440,6 +501,7 @@ fn sync_take_appends() -> Result<Vec<String>, String> {
 /// Publishes the host's board list and its own display name for discovery.
 #[tauri::command]
 fn sync_set_boards(boards: String, name: Option<String>) -> Result<(), String> {
+    if boards.len() > MAX_METADATA_BODY { return Err("too-large".into()); }
     let runtime = runtime()?;
     let mut guard = runtime.data.lock().map_err(|_| "sync-busy".to_string())?;
     guard.boards_json = Some(boards);
@@ -454,32 +516,87 @@ fn sync_stop() -> Result<(), String> {
     let runtime = runtime()?;
     let mut guard = runtime.data.lock().map_err(|_| "sync-busy".to_string())?;
     guard.code = None;
-    guard.token = None;
+    guard.code_expires = None;
+    guard.session = None;
     guard.payload = None;
+    guard.boards_json = None;
     guard.incoming.clear();
+    guard.incoming_appends.clear();
     guard.attempts = 0;
     Ok(())
+}
+
+#[tauri::command]
+fn sync_code_active() -> Result<bool, String> {
+    let guard = runtime()?.data.lock().map_err(|_| "sync-busy".to_string())?;
+    Ok(code_active(&guard))
+}
+
+fn require_trusted_network(confirmed: bool) -> Result<(), String> {
+    if confirmed { Ok(()) } else { Err("untrusted-network".into()) }
 }
 
 fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(4))
         .timeout_read(Duration::from_secs(25))
+        .redirects(0)
         .build()
 }
 
-fn base_url(input: &str) -> String {
-    let trimmed = input.trim().trim_end_matches('/');
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        trimmed.to_string()
-    } else {
-        format!("http://{trimmed}")
+// LAN-only numeric address (no hostnames, credentials, arbitrary paths or redirects).
+fn base_url(input: &str) -> Result<String, String> {
+    let value = input.trim().trim_end_matches('/');
+    let value = value.strip_prefix("http://").unwrap_or(value);
+    let address = value.parse::<std::net::SocketAddr>()
+        .or_else(|_| value.strip_prefix("localhost:").map(|port| format!("127.0.0.1:{port}"))
+            .unwrap_or_default().parse::<std::net::SocketAddr>())
+        .map_err(|_| "bad-address".to_string())?;
+    if address.port() == 0 || !local_peer(address.ip()) {
+        return Err("bad-address".into());
     }
+    Ok(format!("http://{address}"))
+}
+
+// The joining app needs to pull and push using the same session; board-picker and append
+// also share it. Keep at most one credential in process memory, never in preferences.
+struct ClientSession {
+    base: String,
+    code: String,
+    token: String,
+    expires: Instant,
+}
+static CLIENT_SESSION: Mutex<Option<ClientSession>> = Mutex::new(None);
+
+fn client_token(client: &ureq::Agent, base: &str, code: &str) -> Result<String, String> {
+    let code = code.trim();
+    let mut cache = CLIENT_SESSION.lock().map_err(|_| "sync-busy".to_string())?;
+    if let Some(entry) = cache.as_ref().filter(|entry|
+        entry.base == base && entry.code == code && Instant::now() < entry.expires) {
+        return Ok(entry.token.clone());
+    }
+    *cache = None;
+    // The deadline begins before pairing, never extends the host's lifetime.
+    let expires = Instant::now() + SESSION_TTL;
+    let token = pair(client, base, code)?;
+    *cache = Some(ClientSession { base: base.into(), code: code.into(), token: token.clone(), expires });
+    Ok(token)
+}
+
+fn read_response(response: ureq::Response, limit: usize) -> Result<String, String> {
+    let mut value = String::new();
+    response.into_reader().take(limit as u64 + 1).read_to_string(&mut value)
+        .map_err(|_| "server-error".to_string())?;
+    if value.len() > limit { return Err("too-large".into()); }
+    Ok(value)
 }
 
 fn describe_error(error: ureq::Error) -> String {
     match error {
-        ureq::Error::Status(401, _) => "unauthorized".to_string(),
+        ureq::Error::Status(401, _) => {
+            if let Ok(mut cache) = CLIENT_SESSION.try_lock() { *cache = None; }
+            "unauthorized".to_string()
+        },
         ureq::Error::Status(403, _) => "bad-code".to_string(),
         ureq::Error::Status(404, _) => "not-found".to_string(),
         ureq::Error::Status(413, _) => "too-large".to_string(),
@@ -495,7 +612,7 @@ fn pair(client: &ureq::Agent, base: &str, code: &str) -> Result<String, String> 
         .set("content-type", "application/json")
         .send_string(&body)
         .map_err(describe_error)?;
-    let text = response.into_string().map_err(|_| "server-error".to_string())?;
+    let text = read_response(response, MAX_PAIR_BODY)?;
     let parsed: serde_json::Value =
         serde_json::from_str(&text).map_err(|_| "server-error".to_string())?;
     parsed
@@ -506,27 +623,21 @@ fn pair(client: &ureq::Agent, base: &str, code: &str) -> Result<String, String> 
 }
 
 fn pull_blocking(url: &str, code: &str) -> Result<String, String> {
-    let base = base_url(url);
-    if base == "http://" {
-        return Err("bad-address".to_string());
-    }
+    let base = base_url(url)?;
     let client = agent();
-    let token = pair(&client, &base, code)?;
+    let token = client_token(&client, &base, code)?;
     let response = client
         .get(&format!("{base}/drawizz-sync/bundle"))
         .set("x-drawizz-token", &token)
         .call()
         .map_err(describe_error)?;
-    response.into_string().map_err(|_| "server-error".to_string())
+    read_response(response, MAX_BODY)
 }
 
 fn push_blocking(url: &str, code: &str, payload: &str) -> Result<(), String> {
-    let base = base_url(url);
-    if base == "http://" {
-        return Err("bad-address".to_string());
-    }
+    let base = base_url(url)?;
     let client = agent();
-    let token = pair(&client, &base, code)?;
+    let token = client_token(&client, &base, code)?;
     client
         .post(&format!("{base}/drawizz-sync/bundle"))
         .set("content-type", "application/json")
@@ -537,14 +648,16 @@ fn push_blocking(url: &str, code: &str, payload: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn sync_pull(url: String, code: String) -> Result<String, String> {
+async fn sync_pull(url: String, code: String, trusted_network: bool) -> Result<String, String> {
+    require_trusted_network(trusted_network)?;
     tauri::async_runtime::spawn_blocking(move || pull_blocking(&url, &code))
         .await
         .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-async fn sync_push(url: String, code: String, payload: String) -> Result<(), String> {
+async fn sync_push(url: String, code: String, payload: String, trusted_network: bool) -> Result<(), String> {
+    require_trusted_network(trusted_network)?;
     tauri::async_runtime::spawn_blocking(move || push_blocking(&url, &code, &payload))
         .await
         .map_err(|error| error.to_string())?
@@ -595,7 +708,8 @@ fn discover_blocking(timeout_ms: u64) -> Result<Vec<DiscoveredHost>, String> {
         if parsed.get("app").and_then(|v| v.as_str()) != Some("drawizz-sync") {
             continue;
         }
-        let Some(port) = parsed.get("port").and_then(|v| v.as_u64()) else {
+        if !local_peer(from.ip()) { continue; }
+        let Some(port) = parsed.get("port").and_then(|v| v.as_u64()).filter(|port| *port > 0 && *port <= 65535) else {
             continue;
         };
         let name = parsed
@@ -611,28 +725,22 @@ fn discover_blocking(timeout_ms: u64) -> Result<Vec<DiscoveredHost>, String> {
 
 /// Reads the peer's board list so a joining device can pick a destination board by name.
 fn list_boards_blocking(url: &str, code: &str) -> Result<String, String> {
-    let base = base_url(url);
-    if base == "http://" {
-        return Err("bad-address".to_string());
-    }
+    let base = base_url(url)?;
     let client = agent();
-    let token = pair(&client, &base, code)?;
+    let token = client_token(&client, &base, code)?;
     let response = client
         .get(&format!("{base}/drawizz-sync/boards"))
         .set("x-drawizz-token", &token)
         .call()
         .map_err(describe_error)?;
-    response.into_string().map_err(|_| "server-error".to_string())
+    read_response(response, MAX_METADATA_BODY)
 }
 
 /// Sends one board's elements to a specific board on the peer.
 fn append_blocking(url: &str, code: &str, payload: &str) -> Result<(), String> {
-    let base = base_url(url);
-    if base == "http://" {
-        return Err("bad-address".to_string());
-    }
+    let base = base_url(url)?;
     let client = agent();
-    let token = pair(&client, &base, code)?;
+    let token = client_token(&client, &base, code)?;
     client
         .post(&format!("{base}/drawizz-sync/append"))
         .set("content-type", "application/json")
@@ -643,21 +751,24 @@ fn append_blocking(url: &str, code: &str, payload: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn sync_discover() -> Result<Vec<DiscoveredHost>, String> {
+async fn sync_discover(trusted_network: bool) -> Result<Vec<DiscoveredHost>, String> {
+    require_trusted_network(trusted_network)?;
     tauri::async_runtime::spawn_blocking(|| discover_blocking(1400))
         .await
         .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-async fn sync_list_boards(url: String, code: String) -> Result<String, String> {
+async fn sync_list_boards(url: String, code: String, trusted_network: bool) -> Result<String, String> {
+    require_trusted_network(trusted_network)?;
     tauri::async_runtime::spawn_blocking(move || list_boards_blocking(&url, &code))
         .await
         .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-async fn sync_append(url: String, code: String, payload: String) -> Result<(), String> {
+async fn sync_append(url: String, code: String, payload: String, trusted_network: bool) -> Result<(), String> {
+    require_trusted_network(trusted_network)?;
     tauri::async_runtime::spawn_blocking(move || append_blocking(&url, &code, &payload))
         .await
         .map_err(|error| error.to_string())?
@@ -680,7 +791,7 @@ mod tests {
     #[test]
     fn pairs_and_transfers_bundles_over_http() {
         let _guard = serial();
-        let info = sync_start("{\"hello\":1}".to_string()).expect("start hosting");
+        let info = sync_start("{\"hello\":1}".to_string(), true).expect("start hosting");
         let base = format!("http://127.0.0.1:{}", info.port);
         let client = agent();
 
@@ -692,7 +803,10 @@ mod tests {
             assert!(wrong.is_err(), "wrong pairing codes must be rejected");
         }
 
-        let token = pair(&client, &base, &info.code).expect("pairing succeeds");
+        let token = client_token(&client, &base, &info.code).expect("pairing succeeds");
+        assert!(!sync_code_active().unwrap());
+        assert!(pair(&client, &base, &info.code).is_err(), "PIN must be one-time");
+        assert_eq!(client_token(&client, &base, &info.code).unwrap(), token);
         let body = client
             .get(&format!("{base}/drawizz-sync/bundle"))
             .set("x-drawizz-token", &token)
@@ -726,12 +840,63 @@ mod tests {
         assert!(after_stop.is_err(), "stopped host must reject bundles");
     }
 
+    #[test]
+    fn rejects_expired_pin_oversized_pair_and_non_lan_address() {
+        let _guard = serial();
+        assert!(sync_start("{}".to_string(), false).is_err());
+        assert!(base_url("8.8.8.8:80").is_err());
+        assert!(base_url("192.168.1.1:80/other").is_err());
+        assert!(base_url("http://user@192.168.1.1:80").is_err());
+        assert!(base_url("localhost:1234").is_ok());
+        let info = sync_start("{}".to_string(), true).unwrap();
+        let base = format!("http://127.0.0.1:{}", info.port);
+        let client = agent();
+        let too_large = client.post(&format!("{base}/drawizz-sync/pair"))
+            .set("content-type", "application/json")
+            .send_string(&"x".repeat(MAX_PAIR_BODY + 1));
+        assert!(matches!(too_large, Err(ureq::Error::Status(413, _))));
+        assert!(sync_code_active().unwrap());
+        runtime().unwrap().data.lock().unwrap().code_expires = Some(Instant::now());
+        assert!(pair(&client, &base, &info.code).is_err());
+        sync_stop().unwrap();
+    }
+
+    #[test]
+    fn token_is_bound_to_peer_and_expires() {
+        let token = Some("test-token".to_string());
+        let peer: IpAddr = "192.168.1.10".parse().unwrap();
+        let mut guard = SyncData::default();
+        guard.session = Some(HostSession {
+            token: token.clone().unwrap(), peer, expires: Instant::now() + SESSION_TTL,
+        });
+        assert!(authorized(&guard, &token, peer));
+        assert!(!authorized(&guard, &token, "192.168.1.11".parse().unwrap()));
+        guard.session.as_mut().unwrap().expires = Instant::now();
+        assert!(!authorized(&guard, &token, peer));
+    }
+
+    #[test]
+    fn all_join_actions_reuse_the_same_one_time_pin() {
+        let _guard = serial();
+        let info = sync_start("{\"hello\":1}".to_string(), true).unwrap();
+        sync_set_boards("{\"boards\":[]}".to_string(), None).unwrap();
+        let base = format!("http://127.0.0.1:{}", info.port);
+        // The UI calls these independently; the consumed PIN must not break the second call.
+        assert_eq!(pull_blocking(&base, &info.code).unwrap(), "{\"hello\":1}");
+        push_blocking(&base, &info.code, "{\"from\":1}").unwrap();
+        assert_eq!(list_boards_blocking(&base, &info.code).unwrap(), "{\"boards\":[]}");
+        append_blocking(&base, &info.code, "{\"to\":1}").unwrap();
+        assert_eq!(sync_take_incoming().unwrap(), vec!["{\"from\":1}"]);
+        assert_eq!(sync_take_appends().unwrap(), vec!["{\"to\":1}"]);
+        sync_stop().unwrap();
+    }
+
     /// Discovery is the whole point of "stop typing IPs": a peer must find a hosting
     /// device by broadcasting, and must find nothing while hosting is off.
     #[test]
     fn discovery_announces_only_a_hosting_device() {
         let _guard = serial();
-        let info = sync_start("{\"boards\":1}".to_string()).expect("start hosting");
+        let info = sync_start("{\"boards\":1}".to_string(), true).expect("start hosting");
         sync_set_boards("{\"boards\":[]}".to_string(), Some("Test rig".into())).expect("boards");
 
         let found = discover_blocking(700).expect("discovery runs");
@@ -754,7 +919,7 @@ mod tests {
     #[test]
     fn serves_board_list_and_accepts_single_board_appends() {
         let _guard = serial();
-        let info = sync_start("{}".to_string()).expect("start hosting");
+        let info = sync_start("{}".to_string(), true).expect("start hosting");
         sync_set_boards("{\"boards\":[{\"id\":\"b1\",\"name\":\"Plan\"}]}".to_string(), None)
             .expect("boards");
         let base = format!("http://127.0.0.1:{}", info.port);
@@ -1171,6 +1336,7 @@ pub fn run() {
         .plugin(tauri_plugin_http::init())
         .invoke_handler(tauri::generate_handler![
             sync_start,
+            sync_code_active,
             sync_set_payload,
             sync_set_boards,
             sync_take_incoming,

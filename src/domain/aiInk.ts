@@ -3,8 +3,8 @@
  *
  * The on-device template matcher is honest but limited: it reads a tidy printed hand and
  * loses to real writing. A vision model does not have that ceiling, so the drawing can be
- * sent to one instead — the user's own Gemini/OpenAI key, chosen by them, stored only on
- * this device, and never used unless handwriting recognition is actually requested.
+ * sent to one instead — the user's own Gemini/OpenAI key, chosen by them, held only in this app session
+ * (never deliberately persisted), and never used unless handwriting recognition is actually requested.
  *
  * Two rules that matter:
  * - No silent fallback that pretends. If the model call fails the caller is told why, so
@@ -51,45 +51,54 @@ export const DEFAULT_AI_CONFIG: AiInkConfig = {
   baseUrl: AI_PRESETS.gemini.baseUrl,
 };
 
-function canStore(): boolean {
-  return typeof localStorage !== 'undefined';
+// Provider preferences survive reloads, but the API credential lives only in memory.
+let sessionConfig: AiInkConfig = { ...DEFAULT_AI_CONFIG };
+
+function storePreferences({ provider, model, baseUrl }: AiInkConfig): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ provider, model, baseUrl }));
+  } catch {
+    // If replacing a legacy entry fails, at least try to remove the old credential.
+    try { localStorage.removeItem(STORAGE_KEY); } catch { /* Storage is unavailable. */ }
+  }
 }
 
-/** Reads the saved configuration, tolerating a corrupted or older entry. */
+/** Read preferences. Migrate any old plaintext key into this session only, then erase it. */
 export function aiConfig(): AiInkConfig {
-  if (!canStore()) return { ...DEFAULT_AI_CONFIG };
-  let raw: string | null = null;
+  if (typeof localStorage === 'undefined') return { ...sessionConfig };
   try {
-    raw = localStorage.getItem(STORAGE_KEY);
-  } catch {
-    return { ...DEFAULT_AI_CONFIG };
-  }
-  if (!raw) return { ...DEFAULT_AI_CONFIG };
-  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { ...sessionConfig };
     const parsed = JSON.parse(raw) as Partial<AiInkConfig> | null;
     const provider =
       parsed?.provider === 'openai' || parsed?.provider === 'compatible' || parsed?.provider === 'gemini'
         ? parsed.provider
         : 'gemini';
     const preset = AI_PRESETS[provider];
-    return {
+    const baseUrl = typeof parsed?.baseUrl === 'string' && parsed.baseUrl.trim() ? parsed.baseUrl : preset.baseUrl;
+    const legacyKey = typeof parsed?.apiKey === 'string' ? parsed.apiKey : null;
+    const sameEndpoint = provider === sessionConfig.provider && baseUrl === sessionConfig.baseUrl;
+    sessionConfig = {
       provider,
-      apiKey: typeof parsed?.apiKey === 'string' ? parsed.apiKey : '',
+      apiKey: legacyKey ?? (sameEndpoint ? sessionConfig.apiKey : ''),
       model: typeof parsed?.model === 'string' && parsed.model.trim() ? parsed.model : preset.model,
-      baseUrl: typeof parsed?.baseUrl === 'string' && parsed.baseUrl.trim() ? parsed.baseUrl : preset.baseUrl,
+      baseUrl,
     };
+    if (parsed && Object.prototype.hasOwnProperty.call(parsed, 'apiKey')) storePreferences(sessionConfig);
   } catch {
-    return { ...DEFAULT_AI_CONFIG };
+    // Bad preferences must not expose their contents or crash the app.
+    sessionConfig = { ...DEFAULT_AI_CONFIG };
   }
+  return { ...sessionConfig };
 }
 
+// Migrate on application startup, not only after someone opens the settings dialog.
+aiConfig();
+
 export function saveAiConfig(config: AiInkConfig): void {
-  if (!canStore()) return;
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
-  } catch {
-    /* Storage being full must not break the dialog. */
-  }
+  sessionConfig = { ...config };
+  storePreferences(sessionConfig);
 }
 
 export function aiConfigured(config: AiInkConfig = aiConfig()): boolean {
@@ -249,11 +258,30 @@ function isTimeout(error: unknown): boolean {
 /** Host of a base URL, for a message that says which server was actually called. */
 export function endpointHost(baseUrl: string): string {
   try {
-    return new URL(baseUrl).host || baseUrl;
+    return new URL(baseUrl.includes('://') ? baseUrl : 'https://' + baseUrl).host;
   } catch {
-    return baseUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '') || baseUrl;
+    return '';
   }
 }
+
+function secureBaseUrl(config: AiInkConfig): string {
+  let url: URL;
+  try {
+    url = new URL(config.baseUrl);
+  } catch {
+    throw new AiInkError('Geçerli bir sunucu adresi gir.');
+  }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) ||
+      url.username || url.password || url.search || url.hash) {
+    throw new AiInkError('API anahtarları için HTTPS veya yerel loopback adresi kullan.');
+  }
+  return url.href.replace(/\/$/, '');
+}
+
+// Both browser and native fetch must not forward a credential to a redirect destination.
+const noRedirects = { redirect: 'error' as const, maxRedirections: 0 };
+
 
 function dataUrlToBase64(dataUrl: string): { mimeType: string; data: string } {
   const match = /^data:([^;]+);base64,(.*)$/.exec(dataUrl);
@@ -293,6 +321,7 @@ async function postJson(url: string, body: unknown, headers: Record<string, stri
   try {
     response = await fetchImpl(url, {
       method: 'POST',
+      ...noRedirects,
       headers: { 'content-type': 'application/json', ...headers },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(RECOGNIZE_TIMEOUT_MS),
@@ -304,26 +333,21 @@ async function postJson(url: string, body: unknown, headers: Record<string, stri
       );
     }
     throw new AiInkError(
-      `Sunucuya ulaşılamadı (${endpointHost(url)}). İnternet bağlantısını ve sunucu adresini kontrol et. Ayrıntı: ${describeFetchFailure(error)}`,
+      `Sunucuya ulaşılamadı (${endpointHost(url)}). İnternet bağlantısını ve sunucu adresini kontrol et.`,
     );
   }
 
-  const text = await response.text();
+  let text: string;
+  try { text = await response.text(); }
+  catch { throw new AiInkError('Sunucunun yanıtı okunamadı.'); }
   if (!response.ok) {
-    let detail = text.slice(0, 300);
-    try {
-      const parsed = JSON.parse(text) as { error?: { message?: string } };
-      if (parsed.error?.message) detail = parsed.error.message;
-    } catch {
-      /* Keep the raw body. */
-    }
     if (response.status === 401 || response.status === 403) {
-      throw new AiInkError(`Anahtar reddedildi (${response.status}). Anahtarı kontrol et. ${detail}`);
+      throw new AiInkError(`Anahtar reddedildi (${response.status}). Anahtarı kontrol et.`);
     }
     if (response.status === 429) {
-      throw new AiInkError(`Kota doldu (429). Biraz bekle ya da başka model seç. ${detail}`);
+      throw new AiInkError(`Kota doldu (429). Biraz bekle ya da başka model seç.`);
     }
-    throw new AiInkError(`Sunucu hatası (${response.status}). ${detail}`);
+    throw new AiInkError(`Sunucu hatası (${response.status}).`);
   }
 
   try {
@@ -356,8 +380,8 @@ export async function recognizeInkWithAi(
   let finish = '';
 
   if (config.provider === 'gemini') {
-    const base = config.baseUrl.replace(/\/$/, '');
-    const url = `${base}/models/${encodeURIComponent(config.model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`;
+    const base = secureBaseUrl(config);
+    const url = `${base}/models/${encodeURIComponent(config.model)}:generateContent`;
     const payload = {
       contents: [
         {
@@ -373,7 +397,7 @@ export async function recognizeInkWithAi(
         thinkingConfig: { thinkingBudget: 0 },
       },
     };
-    const json = (await postJson(url, payload, {})) as {
+    const json = (await postJson(url, payload, { 'x-goog-api-key': config.apiKey })) as {
       candidates?: {
         content?: { parts?: { text?: string }[] };
         finishReason?: string;
@@ -386,7 +410,7 @@ export async function recognizeInkWithAi(
       .join('')
       .trim();
   } else {
-    const base = config.baseUrl.replace(/\/$/, '');
+    const base = secureBaseUrl(config);
     const url = `${base}/chat/completions`;
     const payload = {
       model: config.model,
@@ -502,13 +526,14 @@ export async function listModels(
     throw new AiInkError('Önce sunucu adresini gir.');
   }
 
-  const base = config.baseUrl.replace(/\/$/, '');
+  const base = secureBaseUrl(config);
   const url =
     config.provider === 'gemini'
-      ? `${base}/models?key=${encodeURIComponent(config.apiKey)}&pageSize=200`
+      ? `${base}/models?pageSize=200`
       : `${base}/models`;
   const headers: Record<string, string> = {};
-  if (config.provider !== 'gemini') headers.authorization = `Bearer ${config.apiKey}`;
+  if (config.provider === 'gemini') headers['x-goog-api-key'] = config.apiKey;
+  else headers.authorization = `Bearer ${config.apiKey}`;
 
   const json = await getJson(url, headers);
   const out: AvailableModel[] = [];
@@ -559,6 +584,7 @@ async function getJson(url: string, headers: Record<string, string>): Promise<un
   try {
     response = await fetchImpl(url, {
       method: 'GET',
+      ...noRedirects,
       headers,
       signal: AbortSignal.timeout(LIST_TIMEOUT_MS),
     });
@@ -569,23 +595,18 @@ async function getJson(url: string, headers: Record<string, string>): Promise<un
       );
     }
     throw new AiInkError(
-      `Model listesi alınamadı (${endpointHost(url)}). Ayrıntı: ${describeFetchFailure(error)}`,
+      `Model listesi alınamadı (${endpointHost(url)}).`,
     );
   }
 
-  const text = await response.text();
+  let text: string;
+  try { text = await response.text(); }
+  catch { throw new AiInkError('Sunucunun yanıtı okunamadı.'); }
   if (!response.ok) {
-    let detail = text.slice(0, 300);
-    try {
-      const parsed = JSON.parse(text) as { error?: { message?: string } };
-      if (parsed.error?.message) detail = parsed.error.message;
-    } catch {
-      /* Keep the raw body. */
-    }
     if (response.status === 401 || response.status === 403) {
-      throw new AiInkError(`Anahtar reddedildi (${response.status}). ${detail}`);
+      throw new AiInkError(`Anahtar reddedildi (${response.status}).`);
     }
-    throw new AiInkError(`Model listesi alınamadı (${response.status}). ${detail}`);
+    throw new AiInkError(`Model listesi alınamadı (${response.status}).`);
   }
   try {
     return JSON.parse(text) as unknown;

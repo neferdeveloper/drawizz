@@ -31,6 +31,15 @@ Hiçbir bulut, üyelik veya telemetri yoktur; tahtalarınız cihazınızda kalı
 - Türkçe ve İngilizce arayüz; sistem diline göre otomatik seçilir.
 - `.excalidraw` dosyalarını tek yönlü içe aktarma (şekil, metin, ok, bağlantı, renk, serbest çizim).
 - Aynı yerel Wi-Fi ağındaki iki cihaz arasında sunucusuz tahta aktarımı (Sync).
+  **Güvenlik:** Bu aktarım HTTP'dir, şifreli değildir. Yalnızca güvenilir özel ağda
+  açık onay ile kullanın; hassas panolar ve herkese açık Wi-Fi için kullanmayın.
+  Eşleşme kodu 2 dakika geçerli ve tek kullanımlıktır; başarılı eşleşme 10 dakikalık
+  oturum açar. Yeni cihaz/oturum için paylaşımı durdurup tekrar başlatın. İki cihazı
+  da bu sürüme güncelleyin.
+- Yapay zekâ el yazısı özelliğinin kendi API anahtarınız yalnızca uygulama oturumunun
+  belleğinde tutulur. Uygulama kapanınca veya yenilenince anahtarı tekrar girin.
+  Önceki sürüm anahtarı yerel depodan geçerli oturuma taşıyıp kayıtlı kopyasını kaldırır.
+  Önceden bir anahtar açığa çıktıysa sağlayıcınızdan yenileyin.
 
 ## Neler yok
 

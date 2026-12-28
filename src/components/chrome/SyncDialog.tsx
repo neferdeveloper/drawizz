@@ -17,6 +17,7 @@ import { useStore } from '../../state/store';
 import { buildAppendPayload, buildSyncBundle, mergeSyncBundle } from '../../state/sync';
 import {
   isDesktopShell,
+  hostSyncCodeActive,
   syncAppend,
   syncDiscover,
   syncErrorKey,
@@ -42,6 +43,8 @@ export function SyncDialog() {
   const t = useT();
   const available = isDesktopShell();
 
+  const [trustedNetwork, setTrustedNetwork] = useState(false);
+  const [codeActive, setCodeActive] = useState(false);
   const [tab, setTab] = useState<Tab>('host');
   const [address, setAddress] = useState('');
   const [code, setCode] = useState('');
@@ -84,11 +87,11 @@ export function SyncDialog() {
   };
 
   const scan = useCallback(async () => {
-    if (!available) return;
+    if (!available || !trustedNetwork) return;
     setScanning(true);
     setScanned(false);
     try {
-      const found = await syncDiscover();
+      const found = await syncDiscover(trustedNetwork);
       setDevices(found);
       setScanned(true);
       // A single host is unambiguous, so pre-fill it and let the user just type the code.
@@ -99,13 +102,28 @@ export function SyncDialog() {
     } finally {
       setScanning(false);
     }
-  }, [available]);
+  }, [available, trustedNetwork]);
 
   useEffect(() => {
-    if (tab === 'join' && available) void scan();
+    if (tab === 'join' && available && trustedNetwork) void scan();
     // A deliberate one-shot per tab visit; the timer would fight the user's re-scan.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, available]);
+  }, [tab, available, trustedNetwork]);
+
+  useEffect(() => {
+    if (!syncHost) return;
+    setCodeActive(false);
+    let cancelled = false;
+    async function refresh() {
+      try {
+        const active = await hostSyncCodeActive();
+        if (!cancelled) setCodeActive(active);
+      } catch { if (!cancelled) setCodeActive(false); }
+    }
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 1000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [syncHost]);
 
   useEffect(() => {
     if (tab !== 'join') return;
@@ -115,9 +133,9 @@ export function SyncDialog() {
   }, [tab, localBoard]);
 
   const join = async () => {
-    if (busy) return;
+    if (busy || !trustedNetwork) return;
     const target = manual ? address.trim() : effectiveAddress;
-    if (target.length < 3 || code.trim().length < 4) {
+    if (target.length < 3 || code.trim().length !== 6) {
       setError(t('sync.validation'));
       return;
     }
@@ -125,11 +143,11 @@ export function SyncDialog() {
     setError(null);
     setSummary(null);
     try {
-      const payload = await syncPull(target, code.trim());
+      const payload = await syncPull(target, code.trim(), trustedNetwork);
       const parsed: unknown = JSON.parse(payload);
       const result = await mergeSyncBundle(parsed);
       const bundle = await buildSyncBundle();
-      await syncPush(target, code.trim(), JSON.stringify(bundle));
+      await syncPush(target, code.trim(), JSON.stringify(bundle), trustedNetwork);
       await refreshAfterSync();
       setSummary(result);
       toast(t('sync.joinedToast'), 'success');
@@ -142,10 +160,11 @@ export function SyncDialog() {
   };
 
   const loadPeerBoards = async () => {
+    if (!trustedNetwork || code.length !== 6) return;
     const target = manual ? address.trim() : effectiveAddress;
     setError(null);
     try {
-      const boards = await syncListBoards(target, code.trim());
+      const boards = await syncListBoards(target, code.trim(), trustedNetwork);
       setPeerBoards(boards);
       if (boards.length > 0) setTargetBoard(boards[0]!.id);
     } catch (caught) {
@@ -155,7 +174,7 @@ export function SyncDialog() {
   };
 
   const sendBoard = async () => {
-    if (sending || !targetBoard || !localBoard) return;
+    if (sending || !trustedNetwork || !targetBoard || !localBoard) return;
     const target = manual ? address.trim() : effectiveAddress;
     setSending(true);
     setError(null);
@@ -165,7 +184,7 @@ export function SyncDialog() {
         setError(t('sync.appendNeedsBoards'));
         return;
       }
-      await syncAppend(target, code.trim(), JSON.stringify(payload));
+      await syncAppend(target, code.trim(), JSON.stringify(payload), trustedNetwork);
       const boardName = peerBoards?.find((board) => board.id === targetBoard)?.name ?? target;
       toast(t('sync.sentBoard', { board: payload.fromBoard, target: boardName }), 'success');
     } catch (caught) {
@@ -206,6 +225,10 @@ export function SyncDialog() {
         </div>
       ) : null}
 
+      <label className="sync-secondary">
+        <input type="checkbox" checked={trustedNetwork} onChange={(event) => setTrustedNetwork(event.target.checked)} />
+        {' '}{t('sync.trustedNetwork')}
+      </label>
       <div
         className={`sync-shell ${typing ? 'is-typing' : ''}`}
         onFocusCapture={() => setTyping(true)}
@@ -274,9 +297,9 @@ export function SyncDialog() {
               <div className="sync-code-row">
                 <div>
                   <span className="control-label">{t('sync.codeLabel')}</span>
-                  <p className="sync-code">{syncHost.code}</p>
+                  <p className="sync-code">{codeActive ? syncHost.code : '------'}</p>
                 </div>
-                <span className="sync-hint">{t('sync.codeHint')}</span>
+                <span className="sync-hint">{t(codeActive ? 'sync.codeHint' : 'sync.codeInactive')}</span>
               </div>
               <Button
                 size="sm"
@@ -290,8 +313,8 @@ export function SyncDialog() {
             <Button
               variant="primary"
               icon={<Wifi size={15} aria-hidden="true" />}
-              onClick={() => void startSyncHost()}
-              disabled={!available}
+              onClick={() => void startSyncHost(trustedNetwork)}
+              disabled={!available || !trustedNetwork}
             >
               {t('sync.startHost')}
             </Button>
@@ -317,7 +340,7 @@ export function SyncDialog() {
                 type="button"
                 className="sync-link-btn"
                 onClick={() => void scan()}
-                disabled={scanning || !available}
+                disabled={scanning || !available || !trustedNetwork}
               >
                 {scanning ? (
                   <Loader2 size={12} className="spin" aria-hidden="true" />
@@ -404,7 +427,7 @@ export function SyncDialog() {
               className="sync-join-btn"
               icon={<RefreshCw size={15} aria-hidden="true" />}
               onClick={() => void join()}
-              disabled={busy || !available}
+              disabled={busy || !available || !trustedNetwork}
             >
               {busy ? t('sync.syncing') : t('sync.syncNow')}
             </Button>
@@ -420,7 +443,7 @@ export function SyncDialog() {
                 size="sm"
                 icon={<RefreshCw size={13} aria-hidden="true" />}
                 onClick={() => void loadPeerBoards()}
-                disabled={!effectiveAddress || code.trim().length < 4}
+                disabled={!effectiveAddress || code.trim().length !== 6 || !trustedNetwork}
               >
                 {t('sync.loadBoards')}
               </Button>
@@ -453,7 +476,7 @@ export function SyncDialog() {
                   size="sm"
                   icon={<Send size={13} aria-hidden="true" />}
                   onClick={() => void sendBoard()}
-                  disabled={sending || !targetBoard || !localBoard}
+                  disabled={sending || !targetBoard || !localBoard || !trustedNetwork}
                 >
                   {sending ? t('sync.sendingBoard') : t('sync.sendBoard')}
                 </Button>

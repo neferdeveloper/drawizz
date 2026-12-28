@@ -39,7 +39,7 @@ describe('AI settings', () => {
     expect(aiConfigured(aiConfig())).toBe(false);
   });
 
-  it('round-trips a saved key without touching the network', () => {
+  it('keeps the current key in memory without persisting it', () => {
     saveAiConfig({
       provider: 'gemini',
       apiKey: 'test-key',
@@ -48,7 +48,28 @@ describe('AI settings', () => {
     });
     const loaded = aiConfig();
     expect(loaded.apiKey).toBe('test-key');
+    expect(localStorage.getItem('drawizz.aiInk.v1')).not.toContain('test-key');
+    expect(JSON.parse(localStorage.getItem('drawizz.aiInk.v1')!)).not.toHaveProperty('apiKey');
     expect(aiConfigured(loaded)).toBe(true);
+  });
+
+  it('migrates a legacy plaintext key and erases it from persistent preferences', () => {
+    localStorage.setItem('drawizz.aiInk.v1', JSON.stringify({
+      provider: 'gemini', apiKey: 'old-secret', model: 'gemini-2.5-flash',
+      baseUrl: AI_PRESETS.gemini.baseUrl,
+    }));
+    expect(aiConfig().apiKey).toBe('old-secret');
+    expect(localStorage.getItem('drawizz.aiInk.v1')).not.toContain('old-secret');
+    saveAiConfig({ ...aiConfig(), apiKey: '' });
+    expect(aiConfig().apiKey).toBe('');
+  });
+
+  it('reloads preferences but not the session key', async () => {
+    saveAiConfig({ ...aiConfig(), apiKey: 'session-only' });
+    vi.resetModules();
+    const reloaded = await import('../domain/aiInk');
+    expect(reloaded.aiConfig().apiKey).toBe('');
+    expect(reloaded.aiConfig().model).toBe(aiConfig().model);
   });
 
   it('falls back to defaults when storage holds junk', () => {
@@ -110,9 +131,29 @@ describe('sending the drawing to a model', () => {
     expect(result.latex).toBe('\\int_0^1 x');
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toContain('gemini-2.5-flash');
-    expect(url).toContain('key=k');
+    expect(new URL(url).searchParams.has('key')).toBe(false);
+    expect(init.headers).toMatchObject({ 'x-goog-api-key': 'k' });
+    expect(init.redirect).toBe('error');
     const body = JSON.parse(String(init.body)) as { contents: { parts: unknown[] }[] };
     expect(body.contents[0]!.parts.length).toBe(2);
+  });
+
+  it('lists Gemini models using a credential header, never the URL', async () => {
+    const fetchMock = vi.fn(async () => okJson({ models: [] }));
+    vi.stubGlobal('fetch', fetchMock);
+    await listModels({ provider: 'gemini', apiKey: 'fake-key', model: '', baseUrl: AI_PRESETS.gemini.baseUrl });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(new URL(url).searchParams.has('key')).toBe(false);
+    expect(init.headers).toMatchObject({ 'x-goog-api-key': 'fake-key' });
+    expect(init.redirect).toBe('error');
+  });
+
+  it('rejects non-loopback HTTP model endpoints before sending a key', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(listModels({ provider: 'compatible', apiKey: 'fake-key', model: '', baseUrl: 'http://example.test/v1' }))
+      .rejects.toBeInstanceOf(AiInkError);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('uses the OpenAI chat shape for an OpenAI-shaped provider', async () => {
@@ -145,6 +186,19 @@ describe('sending the drawing to a model', () => {
     await expect(
       recognizeInkWithAi(strokes, { provider: 'gemini', apiKey: 'bad', model: 'm', baseUrl: 'https://x' }, fakePng),
     ).rejects.toThrow(/Anahtar reddedildi/);
+  });
+
+  it('does not reveal a provider-echoed secret on errors', async () => {
+    const secret = 'fake-private-key-12345';
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: false, status: 401, text: async () => JSON.stringify({ error: { message: secret } }),
+    })));
+    for (const operation of [() => recognizeInkWithAi(strokes, { provider: 'gemini', apiKey: secret, model: 'm', baseUrl: 'https://x' }, fakePng),
+      () => listModels({ provider: 'gemini', apiKey: secret, model: 'm', baseUrl: 'https://x' })]) {
+      const error = await operation().catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(AiInkError);
+      expect(String(error)).not.toContain(secret);
+    }
   });
 
   it('explains an exhausted quota instead of failing silently', async () => {

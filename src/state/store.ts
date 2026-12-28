@@ -272,7 +272,7 @@ export interface AppStore {
   setHistoryDepth: (depth: number) => void;
   setInspectorWidth: (width: number) => void;
   setRailMode: (mode: RailMode) => void;
-  startSyncHost: () => Promise<void>;
+  startSyncHost: (trustedNetwork: boolean) => Promise<void>;
   stopSyncHost: () => Promise<void>;
   refreshAfterSync: () => Promise<void>;
   saveViewportQuietly: () => Promise<void>;
@@ -1806,7 +1806,7 @@ export const useStore = create<AppStore>()((set, get) => {
       });
     },
 
-    startSyncHost: async () => {
+    startSyncHost: async (trustedNetwork) => {
       if (!isDesktopShell()) {
         get().toast(t('sync.needsApp'), 'warning');
         return;
@@ -1814,7 +1814,7 @@ export const useStore = create<AppStore>()((set, get) => {
       try {
         await get().flushSave();
         const payload = JSON.stringify(await buildSyncBundle());
-        const info = await hostSyncStart(payload);
+        const info = await hostSyncStart(payload, trustedNetwork);
         set({ syncHost: info });
         get().toast(t('sync.hostingToast', { code: info.code }), 'success');
       } catch {
