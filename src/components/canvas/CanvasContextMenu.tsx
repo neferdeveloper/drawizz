@@ -1,3 +1,4 @@
+import { shortcutLabel } from '../../utils/platform';
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
@@ -437,7 +438,7 @@ export function CanvasContextMenu({ x, y, hasTarget, onClose }: CanvasContextMen
                 </span>
                 <span className="context-label">{item.label}</span>
                 {item.shortcut ? (
-                  <span className="context-shortcut">{item.shortcut}</span>
+                  <span className="context-shortcut">{shortcutLabel(item.shortcut)}</span>
                 ) : null}
               </button>
             );

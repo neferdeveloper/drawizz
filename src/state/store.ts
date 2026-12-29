@@ -19,8 +19,6 @@ import { setActiveLang, t, type Lang, type MessageKey } from '../i18n';
 import {
   createId,
   createScene,
-  estimateTextHeight,
-  estimateTextWidth,
   INK,
   MUTED,
 } from '../domain/factory';
@@ -71,6 +69,7 @@ import {
   isShape,
   LIMITS,
   type Element,
+  isLinear,
   type FontFamily,
   type SceneDoc,
   type SceneMeta,
@@ -97,6 +96,9 @@ import { copySceneToClipboard, inkForDocument } from '../utils/clipboard';
 import { downloadBlob } from '../utils/download';
 import { sceneToPngBlob, sceneToSvg } from '../domain/exporters';
 import { isSafeColor } from '../domain/color';
+import { growBranch } from '../domain/branch';
+import { refitText } from '../domain/textLayout';
+import { FONT_FAMILIES } from '../domain/render';
 
 export type Theme = 'dark' | 'light';
 export type RailMode = 'docked' | 'floating' | 'top' | 'bottom';
@@ -170,6 +172,8 @@ export interface AppStore {
   hasKeyboard: boolean;
   uiScale: number;
   textSize: number;
+  /** Typeface of the next text; the last one that was picked. */
+  textFont: FontFamily;
   paletteOpen: boolean;
   /** The palette lists only text found on the open board. */
   paletteFind: boolean;
@@ -221,6 +225,9 @@ export interface AppStore {
   /** On a pen device a finger tap selects, or puts the drawing tool away on empty space. */
   fingerSelect: boolean;
   setFingerSelect: (value: boolean) => void;
+  /** Goes back to selecting once a shape or an arrow is drawn, instead of drawing the next. */
+  drawOnce: boolean;
+  setDrawOnce: (value: boolean) => void;
   /** Shows the board on white, the way it will look in a document, under any theme. */
   whiteBoard: boolean;
   toggleWhiteBoard: () => void;
@@ -273,6 +280,10 @@ export interface AppStore {
   updateSelectedFontFamily: (family: FontFamily) => void;
   updateSelectedAlign: (align: 'left' | 'center' | 'right') => void;
   updateSelectedArrowhead: (head: 'none' | 'end' | 'both') => void;
+  /** Draws the selected connectors with right angles or straight. */
+  setSelectedElbow: (elbow: boolean) => void;
+  /** Adds a connected box to the selected one and starts typing in it. */
+  addBranch: () => void;
   setSelectionAngle: (degrees: number) => void;
   updateLabel: (id: string, text: string) => void;
   updatePyramidRows: (id: string, rows: string[]) => void;
@@ -474,6 +485,11 @@ function readColors(key: string, max: number): string[] {
   } catch {
     return [];
   }
+}
+
+function readTextFont(): FontFamily {
+  const saved = typeof localStorage === 'undefined' ? null : localStorage.getItem(pref('text-font'));
+  return FONT_FAMILIES.find((family) => family === saved) ?? 'sans';
 }
 
 function readFlag(key: string, fallback: boolean): boolean {
@@ -852,6 +868,7 @@ export const useStore = create<AppStore>()((set, get) => {
     hasKeyboard: initialKeyboard(),
     uiScale: initialUiScale(),
     textSize: readNumber(pref('text-size'), 20, 6, 200),
+    textFont: readTextFont(),
     paletteOpen: false,
     paletteFind: false,
     multiSelect: false,
@@ -931,6 +948,11 @@ export const useStore = create<AppStore>()((set, get) => {
     setFingerSelect: (value) => {
       writeFlag(pref('finger-select'), value);
       set({ fingerSelect: value });
+    },
+    drawOnce: readFlag(pref('draw-once'), true),
+    setDrawOnce: (value) => {
+      writeFlag(pref('draw-once'), value);
+      set({ drawOnce: value });
     },
     whiteBoard: applyBoard(readFlag(pref('white-board'), false)),
     toggleWhiteBoard: () => {
@@ -1253,12 +1275,7 @@ export const useStore = create<AppStore>()((set, get) => {
         if (el.type === 'text') {
           // The box has to follow the glyphs, otherwise the selection frame no longer
           // matches the ink after a size change.
-          next = replaceElement(next, {
-            ...el,
-            fontSize,
-            w: Math.max(40, estimateTextWidth(el.text, fontSize)),
-            h: Math.max(estimateTextHeight(el.text, fontSize), fontSize),
-          });
+          next = replaceElement(next, refitText({ ...el, fontSize }));
           changed = true;
         } else if (isShape(el)) {
           if (el.label) {
@@ -1276,6 +1293,9 @@ export const useStore = create<AppStore>()((set, get) => {
     },
 
     updateSelectedFontFamily: (family) => {
+      // The next text continues in the same hand.
+      writeStr(pref('text-font'), family);
+      set({ textFont: family });
       const shapes = shapesNow();
       const selection = get().selection;
       if (!shapes || selection.length === 0) return;
@@ -1286,14 +1306,15 @@ export const useStore = create<AppStore>()((set, get) => {
         if (!el) continue;
         if (el.type === 'text') {
           if (el.fontFamily === family) continue;
-          next = replaceElement(next, { ...el, fontFamily: family });
+          next = replaceElement(next, refitText({ ...el, fontFamily: family }));
           changed = true;
         } else if (isShape(el)) {
           if (!el.label || (el.label.fontFamily ?? 'sans') === family) continue;
-          next = replaceElement(next, {
-            ...el,
-            label: { ...el.label, fontFamily: family },
-          });
+          next = replaceElement(next, { ...el, label: { ...el.label, fontFamily: family } });
+          changed = true;
+        } else if (isLinear(el)) {
+          if (!el.label || (el.label.fontFamily ?? 'sans') === family) continue;
+          next = replaceElement(next, { ...el, label: { ...el.label, fontFamily: family } });
           changed = true;
         }
       }
@@ -1363,16 +1384,48 @@ export const useStore = create<AppStore>()((set, get) => {
     updateLabel: (id, text) => {
       const shapes = shapesNow();
       if (!shapes) return;
-      let next = updateShapeLabel(shapes, id, text);
-      const el = next.elements[id];
-      if (el?.type === 'text') {
-        next = replaceElement(next, {
-          ...el,
-          w: Math.max(40, estimateTextWidth(el.text, el.fontSize)),
-          h: Math.max(estimateTextHeight(el.text, el.fontSize), el.fontSize),
-        });
-      }
+      const next = updateShapeLabel(shapes, id, text);
       applyShapes(next, { history: true, historyKey: `label:${id}`, touch: true });
+    },
+
+    setSelectedElbow: (elbow) => {
+      const shapes = shapesNow();
+      if (!shapes) return;
+      let next = shapes;
+      for (const id of get().selection) {
+        const el = next.elements[id];
+        if (!el || !isLinear(el) || Boolean(el.elbow) === elbow) continue;
+        if (elbow) {
+          next = replaceElement(next, { ...el, elbow: Math.abs(el.h) >= Math.abs(el.w) ? 'v' : 'h' });
+        } else {
+          const straight = { ...el };
+          delete straight.elbow;
+          next = replaceElement(next, straight);
+        }
+      }
+      if (next !== shapes) commit(withBindings(next));
+    },
+
+    addBranch: () => {
+      const shapes = shapesNow();
+      const [id] = get().selection;
+      if (!shapes || !id || get().selection.length !== 1) return;
+      const grown = growBranch(shapes, id);
+      if (!grown) return;
+      get().addElementsCommit([grown.link, grown.child]);
+      if (!get().doc?.elements[grown.child.id]) return;
+      get().select([grown.child.id]);
+      // A wide tree grows past the edge of the screen; the new box must not open out of sight.
+      const vp = get().doc!.appState.viewport;
+      const { w, h } = get().canvasSize;
+      const box = grown.child;
+      const near = (from: number, size: number, start: number, end: number) =>
+        from < start ? start - from : from + size > end ? Math.max(start - from, end - from - size) : 0;
+      const dx = near(vp.x + box.x * vp.zoom, box.w * vp.zoom, 100, w - 40);
+      const dy = near(vp.y + box.y * vp.zoom, box.h * vp.zoom, 40, h - 110);
+      if (w && h && (dx || dy)) get().setViewport({ ...vp, x: vp.x + dx, y: vp.y + dy });
+      get().setEditing(grown.child.id);
+      get().announce(t('branch.added'));
     },
 
     updatePyramidRows: (id, rows) => {
@@ -1434,7 +1487,7 @@ export const useStore = create<AppStore>()((set, get) => {
       }
       pasteCount = 0;
       set({ clipboard: copies, clipboardAt: Date.now() });
-      get().toast(t('store.copied', { count: copies.length }), 'info');
+      get().announce(t('store.copied', { count: copies.length }));
     },
 
     cutSelection: () => {
@@ -2075,7 +2128,7 @@ export const useStore = create<AppStore>()((set, get) => {
         const metas = await listScenes();
         set({ scenes: metas, sidebar: null });
         await loadDoc(doc);
-        get().toast(t('store.created', { name: doc.name }), 'success');
+        // The title says it as well; a message on top of the empty board was one too many.
         get().announce(t('store.boardCreated', { name: doc.name }));
       } catch (error) {
         const message = error instanceof StorageError ? error.message : t('store.createFailed');

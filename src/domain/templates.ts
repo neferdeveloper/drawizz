@@ -3,6 +3,7 @@ import {
   createFormula,
   createLinear,
   createPyramid,
+  createScene,
   createShape,
   createText,
   defaultStyle,
@@ -10,7 +11,20 @@ import {
   mutedForTheme,
 } from './factory';
 import { getActiveLang } from '../i18n';
-import type { Element, Point, ShapeElement, ShapeKind, Style, TextElement } from './types';
+import { makeBinding, resolveBindingPoint, syncBindings } from './bindings';
+import { linearEnds, sideAnchorPoint } from './geometry';
+import {
+  isBindable,
+  isLinear,
+  type Anchor,
+  type Element,
+  type LinearElement,
+  type Point,
+  type ShapeElement,
+  type ShapeKind,
+  type Style,
+  type TextElement,
+} from './types';
 
 /** Template captions follow the UI language; Turkish is the default voice. */
 function pick(en: string, tr: string): string {
@@ -97,14 +111,6 @@ function arrow(x1: number, y1: number, x2: number, y2: number, theme: TemplateTh
   );
 }
 
-/** A point `dist` px away from `a`, walking towards `b`. */
-function pull(a: Point, b: Point, dist: number): Point {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const len = Math.hypot(dx, dy) || 1;
-  return { x: a.x + (dx / len) * dist, y: a.y + (dy / len) * dist };
-}
-
 /**
  * Where a ray from the ellipse centre towards `toward` meets the rim. Connectors use
  * it so they start on the outline instead of inside the body.
@@ -130,27 +136,98 @@ function line(x1: number, y1: number, x2: number, y2: number, theme: TemplateThe
   return createLinear('line', { x: x1, y: y1 }, { x: x2, y: y2 }, styleFor(theme));
 }
 
+type Side = Exclude<Anchor, 'auto'>;
+
+/**
+ * A connector that belongs to both shapes: it leaves one side, turns at right angles and stays
+ * attached when either of them is moved.
+ */
+function join(
+  from: Element,
+  to: Element,
+  sides: [Side, Side],
+  theme: TemplateTheme,
+  { kind = 'arrow', text }: { kind?: 'arrow' | 'line'; text?: string } = {},
+): Element {
+  const el = createLinear(kind, sideAnchorPoint(from, sides[0]), sideAnchorPoint(to, sides[1]), {
+    ...styleFor(theme),
+    ...(kind === 'arrow' ? { strokeWidth: 3 } : {}),
+  }) as LinearElement;
+  el.elbow = sides[0] === 'top' || sides[0] === 'bottom' ? 'v' : 'h';
+  el.startBinding = { elementId: from.id, anchor: sides[0], gap: 0 };
+  el.endBinding = { elementId: to.id, anchor: sides[1], gap: kind === 'arrow' ? 3 : 0 };
+  if (text) el.label = { text, fontSize: 17 };
+  return el;
+}
+
+/**
+ * Ties loose connector ends to the shapes they were drawn up to. Without it a box moved out of
+ * a finished diagram leaves its arrows behind. An end is only tied where that does not move
+ * the line, so the drawing looks exactly as it was laid out.
+ */
+function attach(elements: Element[]): Element[] {
+  const doc = {
+    ...createScene('template'),
+    elements: Object.fromEntries(elements.map((el) => [el.id, el])),
+    order: elements.map((el) => el.id),
+  };
+  const shapes = elements.filter(isBindable);
+  const nearest = (end: Point, other: Point) => {
+    let best: { binding: ReturnType<typeof makeBinding>; off: number } | null = null;
+    for (const shape of shapes) {
+      for (const gap of [0, 4, 6]) {
+        const binding = makeBinding(shape.id, gap);
+        const at = resolveBindingPoint(doc, binding, other);
+        const off = at ? Math.hypot(at.x - end.x, at.y - end.y) : Infinity;
+        if (off <= 2.5 && (!best || off < best.off)) best = { binding, off };
+      }
+    }
+    return best?.binding;
+  };
+  for (const el of elements) {
+    if (!isLinear(el) || el.startBinding || el.endBinding) continue;
+    const [start, end] = linearEnds(el);
+    if (!start || !end) continue;
+    const startBinding = nearest(start, end);
+    const endBinding = nearest(end, start);
+    if (!startBinding && !endBinding) continue;
+    doc.elements[el.id] = { ...el, startBinding, endBinding };
+  }
+  const synced = syncBindings(doc);
+  return elements.map((el) => synced[el.id]!);
+}
+
 function flowchart(theme: TemplateTheme): Element[] {
-  const out: Element[] = [];
   const cx = 120;
-  out.push(box('ellipse', cx - 90, 0, 180, 72, pick('Start', 'Başlangıç'), theme, FILL.green));
-  out.push(arrow(cx, 72, cx, 112, theme));
-  out.push(box('rectangle', cx - 110, 112, 220, 84, pick('Process', 'İşlem'), theme, FILL.blue));
-  out.push(arrow(cx, 196, cx, 236, theme));
-  out.push(box('diamond', cx - 105, 236, 210, 120, pick('Decision?', 'Karar?'), theme, FILL.amber));
-  out.push(arrow(cx, 356, cx, 396, theme));
-  out.push(
-    box('rectangle', cx - 110, 396, 220, 84, pick('Another step', 'Başka işlem'), theme, FILL.blue),
+  const start = box('ellipse', cx - 90, 0, 180, 72, pick('Start', 'Başlangıç'), theme, FILL.green);
+  const work = box('rectangle', cx - 110, 122, 220, 84, pick('Process', 'İşlem'), theme, FILL.blue);
+  const ask = box('diamond', cx - 115, 256, 230, 124, pick('Decision?', 'Karar?'), theme, FILL.amber);
+  const next = box(
+    'rectangle',
+    cx - 110,
+    440,
+    220,
+    84,
+    pick('Another step', 'Başka işlem'),
+    theme,
+    FILL.blue,
   );
-  out.push(arrow(cx, 480, cx, 520, theme));
-  out.push(box('ellipse', cx - 90, 520, 180, 72, pick('End', 'Bitiş'), theme, FILL.red));
-  out.push(arrow(cx + 105, 296, cx + 260, 296, theme));
-  out.push(
-    box('rectangle', cx + 260, 254, 190, 84, pick('Side path', 'Yan yol'), theme, FILL.violet),
-  );
-  out.push(line(cx + 355, 338, cx + 355, 556, theme));
-  out.push(arrow(cx + 355, 556, cx + 90, 556, theme));
-  return out;
+  const end = box('ellipse', cx - 90, 574, 180, 72, pick('End', 'Bitiş'), theme, FILL.red);
+  const side = box('rectangle', cx + 250, 276, 190, 84, pick('Side path', 'Yan yol'), theme, FILL.violet);
+  return [
+    start,
+    work,
+    ask,
+    next,
+    end,
+    side,
+    join(start, work, ['bottom', 'top'], theme),
+    join(work, ask, ['bottom', 'top'], theme),
+    join(ask, next, ['bottom', 'top'], theme, { text: pick('Yes', 'Evet') }),
+    join(ask, side, ['right', 'left'], theme, { text: pick('No', 'Hayır') }),
+    join(next, end, ['bottom', 'top'], theme),
+    join(side, end, ['bottom', 'right'], theme),
+  ];
 }
 
 function pyramid(theme: TemplateTheme): Element[] {
@@ -173,45 +250,41 @@ function pyramid(theme: TemplateTheme): Element[] {
 }
 
 function mindmap(theme: TemplateTheme): Element[] {
-  const out: Element[] = [];
-  const cx = 300;
-  const cy = 220;
-  const hubW = 200;
-  const hubH = 90;
-  const branchW = 170;
-  const branchH = 68;
-  out.push(
-    box(
-      'ellipse',
-      cx - hubW / 2,
-      cy - hubH / 2,
-      hubW,
-      hubH,
-      pick('Central idea', 'Merkez fikir'),
+  const hub = box('ellipse', -110, -52, 220, 104, pick('Central idea', 'Merkez fikir'), theme, FILL.blue, 22);
+  const out: Element[] = [hub];
+  const fills = [FILL.green, FILL.amber, FILL.violet, FILL.teal, FILL.red, FILL.blue];
+  for (let index = 0; index < 6; index++) {
+    // Three branches on each side, every one with two thoughts of its own.
+    const right = index % 2 === 1;
+    const row = Math.floor(index / 2);
+    const cy = (row - 1) * 150;
+    const fill = fills[index]!;
+    const branch = box(
+      'rectangle',
+      right ? 190 : -190 - 160,
+      cy - 32,
+      160,
+      64,
+      pick(`Branch ${index + 1}`, `Dal ${index + 1}`),
       theme,
-      FILL.blue,
-      17,
-    ),
-  );
-  const branches = [
-    { dx: -260, dy: -160, text: pick('Branch 1', 'Dal 1'), fill: FILL.green },
-    { dx: 0, dy: -200, text: pick('Branch 2', 'Dal 2'), fill: FILL.amber },
-    { dx: 260, dy: -160, text: pick('Branch 3', 'Dal 3'), fill: FILL.violet },
-    { dx: -260, dy: 160, text: pick('Branch 4', 'Dal 4'), fill: FILL.violet },
-    { dx: 0, dy: 200, text: pick('Branch 5', 'Dal 5'), fill: FILL.green },
-    { dx: 260, dy: 160, text: pick('Branch 6', 'Dal 6'), fill: FILL.amber },
-  ];
-  for (const b of branches) {
-    const bx = cx + b.dx - branchW / 2;
-    const by = cy + b.dy - branchH / 2;
-    out.push(box('rectangle', bx, by, branchW, branchH, b.text, theme, b.fill, 14));
-    // Run the connector rim-to-border so it never cuts through the hub or the card.
-    const centre = { x: cx + b.dx, y: cy + b.dy };
-    const start = ellipseRim(cx, cy, hubW / 2, hubH / 2, centre);
-    const end = boxBorder(centre, branchW, branchH, { x: cx, y: cy });
-    const a = pull(start, end, 4);
-    const bb = pull(end, start, 6);
-    out.push(arrow(a.x, a.y, bb.x, bb.y, theme));
+      fill,
+      20,
+    );
+    out.push(branch, join(hub, branch, right ? ['right', 'left'] : ['left', 'right'], theme, { kind: 'line' }));
+    for (const [slot, text] of [pick('Thought', 'Düşünce'), pick('Example', 'Örnek')].entries()) {
+      const leaf = box(
+        'rectangle',
+        right ? 410 : -410 - 140,
+        cy - 60 + slot * 64,
+        140,
+        52,
+        text,
+        theme,
+        'transparent',
+        18,
+      );
+      out.push(leaf, join(branch, leaf, right ? ['right', 'left'] : ['left', 'right'], theme, { kind: 'line' }));
+    }
   }
   return out;
 }
@@ -248,41 +321,37 @@ function kanban(theme: TemplateTheme): Element[] {
 }
 
 function orgchart(theme: TemplateTheme): Element[] {
-  const out: Element[] = [];
-  const topW = 220;
-  out.push(
-    box(
+  const lead = box('rectangle', 331, 0, 220, 80, pick('General manager', 'Genel Müdür'), theme, FILL.blue, 21);
+  const out: Element[] = [lead];
+  for (let index = 0; index < 3; index++) {
+    const cx = 141 + index * 300;
+    const team = box(
       'rectangle',
-      300 - topW / 2,
-      0,
-      topW,
-      80,
-      pick('General manager', 'Genel Müdür'),
+      cx - 95,
+      146,
+      190,
+      76,
+      pick(`Team ${index + 1}`, `Birim ${index + 1}`),
       theme,
-      FILL.blue,
-      16,
-    ),
-  );
-  const childY = 190;
-  const positions = [90, 300, 510];
-  out.push(line(300, 80, 300, 130, theme));
-  out.push(line(90, 130, 510, 130, theme));
-  positions.forEach((x, index) => {
-    out.push(line(x, 130, x, childY, theme));
-    out.push(
-      box(
-        'rectangle',
-        x - 80,
-        childY,
-        160,
-        76,
-        pick(`Team ${index + 1}`, `Birim ${index + 1}`),
-        theme,
-        FILL.teal,
-        14,
-      ),
+      FILL.teal,
+      20,
     );
-  });
+    out.push(team, join(lead, team, ['bottom', 'top'], theme, { kind: 'line' }));
+    for (const slot of [0, 1]) {
+      const person = box(
+        'rectangle',
+        cx - 141 + slot * 150,
+        288,
+        132,
+        64,
+        pick('Name', 'İsim'),
+        theme,
+        FILL.violet,
+        18,
+      );
+      out.push(person, join(team, person, ['bottom', 'top'], theme, { kind: 'line' }));
+    }
+  }
   return out;
 }
 
@@ -323,7 +392,7 @@ function matrix(theme: TemplateTheme): Element[] {
   out.push(
     box('rectangle', 290, 230, 280, 220, pick('Threats', 'Tehditler'), theme, FILL.amber, 16),
   );
-  out.push(label(160, 470, pick('SWOT analysis', 'SWOT analizi'), theme, 18));
+  out.push(centered(285, -50, pick('SWOT analysis', 'SWOT analizi'), theme, 24));
   return out;
 }
 
@@ -411,7 +480,7 @@ function venn(theme: TemplateTheme): Element[] {
   return out;
 }
 
-export const TEMPLATES: TemplateDef[] = [
+const CATALOGUE: TemplateDef[] = [
   { id: 'flowchart', category: 'flow', build: flowchart },
   { id: 'pyramid', category: 'structure', build: pyramid },
   { id: 'mindmap', category: 'structure', build: mindmap },
@@ -464,49 +533,43 @@ export const TEMPLATES: TemplateDef[] = [
   { id: 'mistakes', category: 'study', build: mistakes },
 ];
 
+/** Formula sheets are drawings; everything else is a diagram people rearrange. */
+export const TEMPLATES: TemplateDef[] = CATALOGUE.map((template) =>
+  template.category === 'math'
+    ? template
+    : { ...template, build: (theme) => attach(template.build(theme)) },
+);
+
 /**
  * Icebreaker / warm-up board: one prompt ellipse, then four conversation cards in a
  * single row beneath it. A row keeps every connector above the cards, so no shaft can
  * cut through a neighbouring card the way a radial layout did.
  */
 function icebreaker(theme: TemplateTheme): Element[] {
-  const out: Element[] = [];
-  const cardW = 200;
-  const cardH = 96;
-  const gap = 24;
-  const rowW = 4 * cardW + 3 * gap;
-  const hubCX = rowW / 2;
-  out.push(label(0, -56, pick('Icebreaker', 'Buz kırıcı'), theme, 24));
-  out.push(
-    box(
-      'ellipse',
-      hubCX - 170,
-      10,
-      340,
-      104,
-      pick('One thing about me', 'Beni tanıtan bir şey'),
-      theme,
-      FILL.violet,
-      17,
-    ),
+  const hub = box(
+    'ellipse',
+    -170,
+    -60,
+    340,
+    120,
+    pick('One thing about me', 'Beni tanıtan bir şey'),
+    theme,
+    FILL.violet,
+    18,
   );
+  const out: Element[] = [centered(0, -270, pick('Icebreaker', 'Buz kırıcı'), theme, 24), hub];
   const prompts: Array<[string, string]> = [
     [pick('A place I love', 'Sevdiğim bir yer'), FILL.blue],
     [pick('A skill I bring', 'Getirdiğim bir beceri'), FILL.green],
     [pick('A tiny win', 'Küçük bir başarı'), FILL.amber],
     [pick('A current worry', 'Aklımdaki bir konu'), FILL.red],
   ];
-  const cy = 62;
-  const cardY = 216;
   prompts.forEach(([text, fill], index) => {
-    const x = index * (cardW + gap);
-    out.push(box('rectangle', x, cardY, cardW, cardH, text, theme, fill, 15));
-    const centre = { x: x + cardW / 2, y: cardY + cardH / 2 };
-    const start = ellipseRim(hubCX, cy, 170, 52, centre);
-    const end = boxBorder(centre, cardW, cardH, { x: hubCX, y: cy });
-    const a = pull(start, end, 6);
-    const b = pull(end, start, 6);
-    out.push(arrow(a.x, a.y, b.x, b.y, theme));
+    const centre = { x: index % 2 ? 300 : -300, y: index < 2 ? -140 : 140 };
+    out.push(box('rectangle', centre.x - 115, centre.y - 52, 230, 104, text, theme, fill, 16));
+    const start = ellipseRim(0, 0, 170, 60, centre);
+    const end = boxBorder(centre, 230, 104, { x: 0, y: 0 });
+    out.push(arrow(start.x, start.y, end.x, end.y, theme));
   });
   return out;
 }
@@ -570,7 +633,7 @@ function impactEffort(theme: TemplateTheme): Element[] {
 /** Sprint plan: goal, team, and the three swimlanes of a two-week sprint. */
 function sprintPlan(theme: TemplateTheme): Element[] {
   const out: Element[] = [];
-  out.push(label(0, -40, pick('Sprint plan', 'Sprint planı'), theme, 24));
+  out.push(label(0, -52, pick('Sprint plan', 'Sprint planı'), theme, 24));
   out.push(
     box('rectangle', 0, 0, 720, 78, pick('Sprint goal', 'Sprint hedefi'), theme, FILL.violet, 17),
   );
@@ -586,9 +649,9 @@ function sprintPlan(theme: TemplateTheme): Element[] {
       out.push(
         box(
           'rectangle',
-          220 + slot * 250,
+          220 + slot * 255,
           y,
-          230,
+          245,
           110,
           pick('Ticket', 'Görev'),
           theme,
@@ -603,21 +666,17 @@ function sprintPlan(theme: TemplateTheme): Element[] {
 
 /** OKR tree: one objective with three measurable key results. */
 function okrTree(theme: TemplateTheme): Element[] {
-  const out: Element[] = [];
-  out.push(label(0, -40, pick('OKRs', 'OKR'), theme, 24));
-  out.push(box('rectangle', 170, 0, 380, 92, pick('Objective', 'Hedef'), theme, FILL.violet, 18));
-  const results = [
-    pick('Key result 1', 'Anahtar sonuç 1'),
-    pick('Key result 2', 'Anahtar sonuç 2'),
-    pick('Key result 3', 'Anahtar sonuç 3'),
-  ];
-  out.push(line(360, 92, 360, 150, theme));
-  out.push(line(130, 150, 590, 150, theme));
-  results.forEach((text, index) => {
+  const goal = box('rectangle', 170, 0, 380, 92, pick('Objective', 'Hedef'), theme, FILL.violet, 18);
+  const out: Element[] = [centered(360, -56, pick('OKRs', 'OKR'), theme, 24), goal];
+  for (let index = 0; index < 3; index++) {
     const x = 30 + index * 230;
-    out.push(line(x + 100, 150, x + 100, 200, theme));
-    out.push(box('rectangle', x, 200, 200, 100, text, theme, FILL.teal, 14));
-  });
+    const text = pick(`Key result ${index + 1}`, `Anahtar sonuç ${index + 1}`);
+    const result = box('rectangle', x, 160, 200, 92, text, theme, FILL.teal, 15);
+    const step = box('rectangle', x, 304, 200, 76, pick('First step', 'İlk adım'), theme, FILL.amber, 14);
+    out.push(result, step);
+    out.push(join(goal, result, ['bottom', 'top'], theme, { kind: 'line' }));
+    out.push(join(result, step, ['bottom', 'top'], theme));
+  }
   return out;
 }
 
@@ -669,7 +728,7 @@ function storyMap(theme: TemplateTheme): Element[] {
 /** RAID log: risks, assumptions, issues and dependencies in one table. */
 function raidLog(theme: TemplateTheme): Element[] {
   const out: Element[] = [];
-  out.push(label(0, -40, pick('RAID log', 'RAID kaydı'), theme, 24));
+  out.push(label(0, -52, pick('RAID log', 'RAID kaydı'), theme, 24));
   const columns: Array<[string, string]> = [
     [pick('Risks', 'Riskler'), FILL.red],
     [pick('Assumptions', 'Varsayımlar'), FILL.amber],
@@ -688,22 +747,32 @@ function raidLog(theme: TemplateTheme): Element[] {
 
 function fishbone(theme: TemplateTheme): Element[] {
   const out: Element[] = [];
-  const spineY = 230;
-  out.push(line(0, spineY, 640, spineY, theme));
-  out.push(arrow(640, spineY, 780, spineY, theme));
-  out.push(
-    box('rectangle', 780, spineY - 46, 210, 92, pick('Problem', 'Sorun'), theme, FILL.red, 16),
-  );
-  const ribs = [
-    { x: 140, dir: -1, text: pick('People', 'İnsan') },
-    { x: 320, dir: 1, text: pick('Process', 'Yöntem') },
-    { x: 500, dir: -1, text: pick('Machine', 'Makine') },
+  const spineY = 260;
+  const step = 290;
+  const problem = box('rectangle', 880, spineY - 56, 210, 112, pick('Problem', 'Sorun'), theme, FILL.red, 20);
+  out.push(problem, arrow(0, spineY, 880, spineY, theme));
+  const causes = [
+    [pick('People', 'İnsan'), pick('Method', 'Yöntem')],
+    [pick('Machine', 'Makine'), pick('Material', 'Malzeme')],
+    [pick('Measurement', 'Ölçüm'), pick('Environment', 'Ortam')],
   ];
-  for (const rib of ribs) {
-    const tipY = spineY + rib.dir * 150;
-    out.push(line(rib.x, spineY, rib.x + 100, tipY - rib.dir * 32, theme));
-    out.push(box('rectangle', rib.x + 15, tipY - 32, 170, 64, rib.text, theme, FILL.blue, 18));
-  }
+  causes.forEach((pair, index) => {
+    pair.forEach((text, below) => {
+      const cx = 110 + index * step;
+      const top = below ? spineY * 2 - 58 : 0;
+      out.push(box('rectangle', cx - 90, top, 180, 58, text, theme, below ? FILL.teal : FILL.blue, 21));
+      const from = { x: cx, y: below ? top : 58 };
+      const to = { x: cx + 120, y: spineY };
+      out.push(line(from.x, from.y, to.x, to.y, theme));
+      // Two causes on every bone, each on a small bone of its own.
+      for (const along of [0.36, 0.72]) {
+        const x = from.x + (to.x - from.x) * along;
+        const y = from.y + (to.y - from.y) * along;
+        out.push(line(x - 110, y, x, y, theme));
+        out.push(caption(x - 110, y - 27, 104, pick('Cause', 'Neden'), theme, 18));
+      }
+    });
+  });
   return out;
 }
 
@@ -816,27 +885,45 @@ function fiveWhy(theme: TemplateTheme): Element[] {
 
 function decisionTree(theme: TemplateTheme): Element[] {
   const out: Element[] = [];
-  out.push(box('diamond', 220, 0, 220, 120, pick('Condition?', 'Koşul?'), theme, FILL.amber, 15));
-  out.push(line(330, 120, 330, 170, theme));
-  out.push(line(150, 170, 510, 170, theme));
-  const branches = [
-    { x: 60, text: pick('Yes', 'Evet'), fill: FILL.green },
-    { x: 420, text: pick('No', 'Hayır'), fill: FILL.red },
+  const pitch = 150;
+  const question = (n: number) => pick(`Question ${n}?`, `Soru ${n}?`);
+  const rows = [
+    { count: 1, y: 0, w: 250, h: 116 },
+    { count: 2, y: 200, w: 220, h: 106 },
+    { count: 4, y: 390, w: 200, h: 100 },
+    { count: 8, y: 574, w: 132, h: 64 },
   ];
-  for (const branch of branches) {
-    out.push(line(branch.x + 90, 170, branch.x + 90, 230, theme));
-    out.push(box('rectangle', branch.x, 230, 180, 84, branch.text, theme, branch.fill, 16));
-    out.push(arrow(branch.x + 90, 314, branch.x + 90, 380, theme));
-    out.push(
-      box('rectangle', branch.x, 380, 180, 84, pick('Outcome', 'Sonuç'), theme, FILL.blue, 14),
-    );
-  }
+  let above: Element[] = [];
+  let asked = 0;
+  rows.forEach(({ count, y, w, h }, level) => {
+    const leaves = level === rows.length - 1;
+    const row = Array.from({ length: count }, (_, index) => {
+      const cx = ((index + 0.5) * 8 * pitch) / count;
+      const yes = index % 2 === 0;
+      const text = leaves
+        ? pick(`Outcome ${index + 1}`, `Sonuç ${index + 1}`)
+        : level === 0
+          ? pick('Main question?', 'Ana soru?')
+          : question((asked += 1));
+      const fill = leaves ? (yes ? FILL.green : FILL.red) : level === 0 ? FILL.violet : FILL.amber;
+      const kind = leaves ? 'rectangle' : 'diamond';
+      return box(kind, cx - w / 2, y, w, h, text, theme, fill, level === 0 ? 21 : 19);
+    });
+    row.forEach((child, index) => {
+      out.push(child);
+      const parent = above[Math.floor(index / 2)];
+      if (!parent) return;
+      const text = index % 2 === 0 ? pick('Yes', 'Evet') : pick('No', 'Hayır');
+      out.push(join(parent, child, ['bottom', 'top'], theme, { text }));
+    });
+    above = row;
+  });
   return out;
 }
 
 function retro(theme: TemplateTheme): Element[] {
   const out: Element[] = [];
-  out.push(label(0, -34, pick('Sprint retrospective', 'Sprint değerlendirmesi'), theme, 22));
+  out.push(label(0, -52, pick('Sprint retrospective', 'Sprint değerlendirmesi'), theme, 22));
   const columns: Array<{ title: string; fill: string }> = [
     { title: pick('What went well', 'İyi gidenler'), fill: FILL.green },
     { title: pick('What to improve', 'Geliştirilecekler'), fill: FILL.amber },
@@ -865,65 +952,36 @@ function retro(theme: TemplateTheme): Element[] {
   return out;
 }
 
-/**
- * Brainstorm: the idea hub on top, then one row of five capture cards underneath. A
- * single row means every connector runs through empty space between the hub and the
- * cards, instead of crossing the staggered neighbours the old layout produced.
- */
+/** Brainstorm: the idea in the middle and room for six thoughts around it. */
 function brainstorm(theme: TemplateTheme): Element[] {
-  const out: Element[] = [];
-  const cardW = 160;
-  const cardH = 84;
-  const gap = 22;
-  const rowW = 5 * cardW + 4 * gap;
-  const hubW = 240;
-  const hubH = 90;
-  const hubCX = rowW / 2;
-  out.push(label(0, -34, pick('Brainstorm', 'Fikir fırtınası'), theme, 22));
-  out.push(
-    box(
-      'ellipse',
-      hubCX - hubW / 2,
-      20,
-      hubW,
-      hubH,
-      pick('Big idea', 'Ana fikir'),
-      theme,
-      FILL.violet,
-      17,
-    ),
-  );
-  const fills = [FILL.blue, FILL.amber, FILL.green, FILL.teal, FILL.red];
-  const cy = 20 + hubH / 2;
-  const cardY = 200;
-  for (let index = 0; index < 5; index++) {
-    const x = index * (cardW + gap);
+  const hub = box('ellipse', -140, -58, 280, 116, pick('Big idea', 'Ana fikir'), theme, FILL.violet, 20);
+  const out: Element[] = [centered(0, -290, pick('Brainstorm', 'Fikir fırtınası'), theme, 24), hub];
+  const fills = [FILL.blue, FILL.amber, FILL.green, FILL.teal, FILL.red, FILL.violet];
+  fills.forEach((fill, index) => {
+    const centre = { x: ((index % 3) - 1) * 290, y: index < 3 ? -170 : 170 };
     out.push(
       box(
         'rectangle',
-        x,
-        cardY,
-        cardW,
-        cardH,
+        centre.x - 100,
+        centre.y - 46,
+        200,
+        92,
         pick(`Idea ${index + 1}`, `Fikir ${index + 1}`),
         theme,
-        fills[index]!,
+        fill,
         16,
       ),
     );
-    const centre = { x: x + cardW / 2, y: cardY + cardH / 2 };
-    const start = ellipseRim(hubCX, cy, hubW / 2, hubH / 2, centre);
-    const end = boxBorder(centre, cardW, cardH, { x: hubCX, y: cy });
-    const a = pull(start, end, 6);
-    const b = pull(end, start, 4);
-    out.push(arrow(a.x, a.y, b.x, b.y, theme));
-  }
+    const start = ellipseRim(0, 0, 140, 58, centre);
+    const end = boxBorder(centre, 200, 92, { x: 0, y: 0 });
+    out.push(arrow(start.x, start.y, end.x, end.y, theme));
+  });
   return out;
 }
 
 function userJourney(theme: TemplateTheme): Element[] {
   const out: Element[] = [];
-  out.push(label(0, -34, pick('User journey', 'Kullanıcı yolculuğu'), theme, 22));
+  out.push(label(0, -52, pick('User journey', 'Kullanıcı yolculuğu'), theme, 22));
   const stages = [
     pick('Discover', 'Keşfet'),
     pick('Sign up', 'Kaydol'),
@@ -939,12 +997,12 @@ function userJourney(theme: TemplateTheme): Element[] {
     pick('Invite', 'Davet'),
   ];
   stages.forEach((stage, index) => {
-    const x = index * 210;
+    const x = index * 230;
     out.push(
       box('rectangle', x, 0, 196, 54, stage, theme, index % 2 === 0 ? FILL.blue : FILL.teal, 15),
     );
     if (index < stages.length - 1) {
-      out.push(arrow(x + 196, 27, x + 210, 27, theme));
+      out.push(arrow(x + 196, 27, x + 230, 27, theme));
     }
     out.push(box('rectangle', x, 88, 196, 116, steps[index]!, theme, FILL.violet, 14));
     out.push(arrow(x + 98, 54, x + 98, 88, theme));
@@ -955,31 +1013,32 @@ function userJourney(theme: TemplateTheme): Element[] {
 }
 
 function prosCons(theme: TemplateTheme): Element[] {
-  const out: Element[] = [];
-  out.push(
-    label(0, -34, pick('Decision: option A vs B', 'Karar: A seçeneği / B seçeneği'), theme, 22),
+  const title = pick('Decision: option A vs B', 'Karar: A seçeneği / B seçeneği');
+  const ask = box('rectangle', 190, 0, 340, 96, pick('Decision', 'Karar'), theme, FILL.violet, 18);
+  const pros = box('rectangle', 0, 160, 340, 96, pick('Pros', 'Artılar'), theme, FILL.green, 17);
+  const cons = box('rectangle', 380, 160, 340, 96, pick('Cons', 'Eksiler'), theme, FILL.red, 17);
+  const made = box(
+    'rectangle',
+    190,
+    320,
+    340,
+    96,
+    pick('Decision made', 'Verilen karar'),
+    theme,
+    FILL.blue,
+    16,
   );
-  out.push(box('rectangle', 190, 0, 340, 96, pick('Decision', 'Karar'), theme, FILL.violet, 18));
-  out.push(box('rectangle', 0, 160, 340, 96, pick('Pros', 'Artılar'), theme, FILL.green, 17));
-  out.push(box('rectangle', 380, 160, 340, 96, pick('Cons', 'Eksiler'), theme, FILL.red, 17));
-  out.push(arrow(320, 96, 170, 160, theme));
-  out.push(arrow(400, 96, 550, 160, theme));
-  out.push(
-    box(
-      'rectangle',
-      190,
-      300,
-      340,
-      96,
-      pick('Decision made', 'Verilen karar'),
-      theme,
-      FILL.blue,
-      16,
-    ),
-  );
-  out.push(arrow(170, 256, 320, 300, theme));
-  out.push(arrow(550, 256, 400, 300, theme));
-  return out;
+  return [
+    centered(360, -56, title, theme, 22),
+    ask,
+    pros,
+    cons,
+    made,
+    join(ask, pros, ['bottom', 'top'], theme),
+    join(ask, cons, ['bottom', 'top'], theme),
+    join(pros, made, ['bottom', 'top'], theme),
+    join(cons, made, ['bottom', 'top'], theme),
+  ];
 }
 
 // Both canvases use a five-column grid. Columns two and four are split
@@ -1111,79 +1170,31 @@ function moscow(theme: TemplateTheme): Element[] {
  * ever lands on a box body.
  */
 function architecture(theme: TemplateTheme): Element[] {
-  const out: Element[] = [];
-  out.push(label(0, -62, pick('System architecture', 'Sistem mimarisi'), theme, 24));
-  const centreX = 360;
-  out.push(
-    box(
-      'rectangle',
-      centreX - 240,
-      0,
-      200,
-      76,
-      pick('Web app', 'Web uygulaması'),
-      theme,
-      FILL.blue,
-      15,
-    ),
-  );
-  out.push(
-    box(
-      'rectangle',
-      centreX + 40,
-      0,
-      200,
-      76,
-      pick('Mobile app', 'Mobil uygulama'),
-      theme,
-      FILL.blue,
-      15,
-    ),
-  );
-  out.push(
-    box(
-      'rectangle',
-      centreX - 130,
-      148,
-      260,
-      76,
-      pick('API gateway', 'API geçidi'),
-      theme,
-      FILL.violet,
-      16,
-    ),
-  );
-  out.push(arrow(centreX - 140, 76, centreX - 90, 148, theme));
-  out.push(arrow(centreX + 140, 76, centreX + 90, 148, theme));
+  const cx = 360;
+  const web = box('rectangle', cx - 250, 0, 210, 76, pick('Web app', 'Web uygulaması'), theme, FILL.blue, 16);
+  const phone = box('rectangle', cx + 40, 0, 210, 76, pick('Mobile app', 'Mobil uygulama'), theme, FILL.blue, 16);
+  const gate = box('rectangle', cx - 130, 144, 260, 76, pick('API gateway', 'API geçidi'), theme, FILL.violet, 16);
+  const store = box('rectangle', cx - 130, 432, 260, 76, pick('Database', 'Veritabanı'), theme, FILL.green, 16);
+  const out: Element[] = [
+    centered(cx, -58, pick('System architecture', 'Sistem mimarisi'), theme, 24),
+    web,
+    phone,
+    gate,
+    store,
+    join(web, gate, ['bottom', 'top'], theme),
+    join(phone, gate, ['bottom', 'top'], theme),
+  ];
   const services = [
     pick('Auth', 'Kimlik'),
     pick('Core', 'Çekirdek'),
     pick('Notifications', 'Bildirim'),
   ];
   services.forEach((text, index) => {
-    const x = centreX - 308 + index * 216;
-    out.push(box('rectangle', x, 296, 184, 76, text, theme, FILL.teal, 15));
-    out.push(arrow(centreX, 224, x + 92, 296, theme));
+    const service = box('rectangle', cx - 308 + index * 216, 288, 184, 76, text, theme, FILL.teal, 16);
+    out.push(service);
+    out.push(join(gate, service, ['bottom', 'top'], theme));
+    out.push(join(service, store, ['bottom', 'top'], theme, { kind: 'line' }));
   });
-  out.push(
-    box(
-      'rectangle',
-      centreX - 130,
-      444,
-      260,
-      76,
-      pick('Database', 'Veritabanı'),
-      theme,
-      FILL.green,
-      16,
-    ),
-  );
-  services.forEach((_, index) => {
-    const x = centreX - 308 + index * 216;
-    out.push(line(x + 92, 372, x + 92, 408, theme));
-  });
-  out.push(line(centreX - 216, 408, centreX + 216, 408, theme));
-  out.push(line(centreX, 408, centreX, 444, theme));
   return out;
 }
 
@@ -1193,7 +1204,7 @@ function wireframe(theme: TemplateTheme): Element[] {
   out.push(label(0, -56, pick('Low-fi wireframe', 'Kaba taslak ekran'), theme, 24));
   out.push(box('rectangle', 0, 0, 760, 520, '', theme, 'transparent'));
   out.push(box('rectangle', 0, 0, 760, 64, '', theme, FILL.blue));
-  out.push(caption(16, 20, 120, pick('Logo', 'Logo'), theme, 14));
+  out.push(label(22, 20, pick('Logo', 'Logo'), theme, 18));
   out.push(box('rectangle', 620, 18, 120, 30, pick('Sign in', 'Giriş'), theme, FILL.green, 12));
   out.push(box('rectangle', 0, 64, 190, 456, '', theme, FILL.violet));
   out.push(caption(16, 84, 158, pick('Navigation', 'Menü'), theme, 13));
@@ -1209,7 +1220,9 @@ function wireframe(theme: TemplateTheme): Element[] {
   out.push(box('rectangle', 486, 226, 254, 150, '', theme, FILL.teal));
   out.push(caption(210, 240, 254, pick('Card', 'Kart'), theme, 13));
   out.push(caption(486, 240, 254, pick('Card', 'Kart'), theme, 13));
-  out.push(box('rectangle', 210, 396, 250, 44, '', theme, FILL.green));
+  out.push(
+    box('rectangle', 210, 396, 254, 44, pick('Main action', 'Ana işlem'), theme, FILL.green, 13),
+  );
   out.push(
     box(
       'rectangle',
@@ -1228,25 +1241,30 @@ function wireframe(theme: TemplateTheme): Element[] {
 
 /** Persona sheet: the four-quadrant card product teams fill before any feature. */
 function persona(theme: TemplateTheme): Element[] {
-  const out: Element[] = [];
-  out.push(label(0, -56, pick('Persona', 'Persona'), theme, 24));
-  out.push(box('rectangle', 0, 0, 300, 250, pick('Goals', 'Hedefler'), theme, FILL.green, 16));
-  out.push(
-    box('rectangle', 312, 0, 300, 250, pick('Frustrations', 'Zorluklar'), theme, FILL.red, 16),
-  );
-  out.push(
-    box('rectangle', 0, 262, 300, 250, pick('Behaviours', 'Davranışlar'), theme, FILL.blue, 16),
-  );
-  out.push(
-    box('rectangle', 312, 262, 300, 250, pick('Needs', 'İhtiyaçlar'), theme, FILL.amber, 16),
-  );
-  out.push(box('rectangle', 660, 0, 260, 512, '', theme, 'transparent'));
-  out.push(
-    box('ellipse', 700, 30, 180, 180, pick('Persona name', 'Persona adı'), theme, FILL.violet, 16),
-  );
-  out.push(label(700, 236, pick('Role', 'Rol'), theme, 14));
-  out.push(label(700, 268, pick('Age / location', 'Yaş / konum'), theme, 14));
-  out.push(label(700, 300, pick('One quote', 'Bir alıntı'), theme, 14));
+  const out: Element[] = [label(0, -56, pick('Persona', 'Persona'), theme, 24)];
+  out.push(box('rectangle', 0, 0, 270, 512, '', theme, 'transparent'));
+  out.push(box('ellipse', 45, 28, 180, 180, pick('Name', 'Adı'), theme, FILL.violet, 18));
+  const facts = [
+    pick('Role:', 'Rolü:'),
+    pick('Age:', 'Yaşı:'),
+    pick('Lives in:', 'Yaşadığı yer:'),
+    pick('In their words:', 'Kendi sözüyle:'),
+  ];
+  facts.forEach((text, index) => {
+    out.push(label(28, 244 + index * 62, text, theme, 16));
+    out.push(line(28, 288 + index * 62, 242, 288 + index * 62, theme));
+  });
+  const quarters: Array<[string, string]> = [
+    [pick('Goals', 'Hedefler'), FILL.green],
+    [pick('Frustrations', 'Zorluklar'), FILL.red],
+    [pick('Behaviours', 'Davranışlar'), FILL.blue],
+    [pick('Needs', 'İhtiyaçlar'), FILL.amber],
+  ];
+  quarters.forEach(([text, fill], index) => {
+    const x = 294 + (index % 2) * 312;
+    const y = index < 2 ? 0 : 262;
+    out.push(box('rectangle', x, y, 300, 250, text, theme, fill, 17));
+  });
   return out;
 }
 

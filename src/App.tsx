@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useStore } from './state/store';
-import { takeStartupFile } from './state/tauriSync';
+import { onBoardFileOpened, takeStartupFile } from './state/tauriSync';
 import { parseImportJson } from './domain/validate';
 import { t } from './i18n';
 import { useAutosave } from './hooks/useAutosave';
@@ -79,9 +79,10 @@ export default function App() {
   useSyncHost();
 
   useEffect(() => {
-    void boot().then(() => {
-      // A board opened by double-clicking a .drawizz file arrives on the command line; it
-      // goes through the same validation as a dropped file before anything is stored.
+    // A board opened by double-clicking a .drawizz file arrives on the command line, or as
+    // an event on a Mac; it goes through the same validation as a dropped file before
+    // anything is stored.
+    const openPending = () =>
       void takeStartupFile().then((file) => {
         if (!file) return;
         const parsed = parseImportJson(file.text, { fileName: file.name });
@@ -94,7 +95,19 @@ export default function App() {
           .importScenes(parsed.result.scenes, { fit: parsed.result.fit })
           .then(() => useStore.getState().toast(t('import.opened'), 'success'));
       });
+    let stopped = false;
+    let stop: (() => void) | undefined;
+    void boot().then(async () => {
+      if (stopped) return;
+      const unlisten = await onBoardFileOpened(openPending).catch(() => undefined);
+      if (stopped) unlisten?.();
+      else stop = unlisten;
+      openPending();
     });
+    return () => {
+      stopped = true;
+      stop?.();
+    };
   }, [boot]);
 
   useEffect(() => {

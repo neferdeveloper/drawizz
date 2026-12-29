@@ -130,10 +130,10 @@ test('a box around two of four close lines selects two', async ({ page }) => {
     [400, 320],
     [506, 414],
   ]);
-  await expect(picked(page)).toHaveText('2 elements');
+  await expect(picked(page)).toHaveText('2 selected');
   // Tapping one of them singles it out.
   await hand.penTap([340, 260]);
-  await expect(picked(page)).not.toHaveText('2 elements');
+  await expect(picked(page)).not.toHaveText('2 selected');
 });
 
 test('several layers can be picked by touch, in the list and on the board', async ({ page }) => {
@@ -159,7 +159,7 @@ test('several layers can be picked by touch, in the list and on the board', asyn
   await row(page, 0).tap();
   await row(page, 2).tap();
   await expect(count).toHaveText('2 selected');
-  await expect(picked(page)).toHaveText('2 elements');
+  await expect(picked(page)).toHaveText('2 selected');
   await row(page, 0).tap();
   await expect(count).toHaveText('1 selected');
   await several.tap();
@@ -182,14 +182,14 @@ test('several layers can be picked by touch, in the list and on the board', asyn
   await page.locator('.selection-tools').getByRole('button', { name: 'Select several' }).tap();
   await hand.penTap([530, 290]);
   await hand.penTap([730, 290]);
-  await expect(picked(page)).toHaveText('3 elements');
+  await expect(picked(page)).toHaveText('Everything · 3');
   await hand.penTap([530, 290]);
-  await expect(picked(page)).toHaveText('2 elements');
+  await expect(picked(page)).toHaveText('2 selected');
   await hand.penTap([900, 620]);
   await expect(picked(page)).toHaveCount(0);
   await hand.penTap([330, 290]);
   await hand.penTap([530, 290]);
-  await expect(picked(page)).not.toContainText('elements');
+  await expect(picked(page)).not.toContainText('selected');
 });
 
 test('a colour mixed for the pen is on offer everywhere else', async ({ page }) => {

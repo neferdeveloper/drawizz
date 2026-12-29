@@ -77,6 +77,8 @@ export interface TextElement extends BaseElement {
   fontSize: number;
   fontFamily: FontFamily;
   align: TextAlign;
+  /** Set once the user drags a side: lines break at the box width instead of running on. */
+  wrap?: boolean;
 }
 
 /**
@@ -110,6 +112,8 @@ export interface LinearElement extends BaseElement {
   startBinding?: Binding;
   endBinding?: Binding;
   arrowhead: Arrowhead;
+  /** Drawn with right angles, leaving its ends vertically or horizontally. */
+  elbow?: 'v' | 'h';
   label?: { text: string; fontSize: number; fontFamily?: FontFamily };
 }
 

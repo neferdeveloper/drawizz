@@ -1,3 +1,4 @@
+import { shortcutLabel } from '../../utils/platform';
 import { foldSearch } from '../../utils/format';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -379,7 +380,7 @@ export function CommandPalette() {
                     </span>
                     <span className="palette-label">{command.label}</span>
                     {command.shortcut ? (
-                      <kbd className="palette-kbd">{command.shortcut}</kbd>
+                      <kbd className="palette-kbd">{shortcutLabel(command.shortcut)}</kbd>
                     ) : null}
                   </button>
                 </li>

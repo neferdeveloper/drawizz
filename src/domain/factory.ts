@@ -1,6 +1,15 @@
-import { SCHEMA_VERSION, type Element, type SceneDoc, type ShapeKind, type Style, type Tool } from './types';
+import {
+  SCHEMA_VERSION,
+  type Element,
+  type FontFamily,
+  type SceneDoc,
+  type ShapeKind,
+  type Style,
+  type Tool,
+} from './types';
 import { formulaSize } from './formula';
 import { withAlpha } from './color';
+import { textBox } from './textLayout';
 
 let counter = 0;
 
@@ -112,20 +121,22 @@ export function createText(
   text: string,
   style: Style = defaultStyle(),
   fontSize = 20,
+  fontFamily: FontFamily = 'sans',
 ): Element {
+  const box = textBox({ text, fontSize, fontFamily, w: 0 });
   return {
     id: createId('t'),
     type: 'text',
     x,
     y,
-    w: Math.max(60, estimateTextWidth(text, fontSize)),
-    h: estimateTextHeight(text, fontSize),
+    w: Math.max(60, box.w),
+    h: box.h,
     angle: 0,
     style,
     locked: false,
     text,
     fontSize,
-    fontFamily: 'sans',
+    fontFamily,
     align: 'left',
   };
 }

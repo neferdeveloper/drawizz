@@ -15,6 +15,9 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { loadTextFonts } from './domain/textLayout';
+
+loadTextFonts();
 
 if (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)) {
   document.documentElement.dataset.platform = 'android';

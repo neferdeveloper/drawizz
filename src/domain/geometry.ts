@@ -65,8 +65,30 @@ export function elementCenter(el: Element): Point {
   return { x: el.x + el.w / 2, y: el.y + el.h / 2 };
 }
 
-export function linearPoints(el: LinearElement): Point[] {
+/** The points a connector stores: its two ends. */
+export function linearEnds(el: LinearElement): Point[] {
   return el.points.map((p) => ({ x: el.x + p.x, y: el.y + p.y }));
+}
+
+/** The points a connector is drawn through; an elbow adds its two corners halfway. */
+export function linearPoints(el: LinearElement): Point[] {
+  const ends = linearEnds(el);
+  const [a, b] = ends;
+  if (!el.elbow || !a || !b || ends.length !== 2) return ends;
+  if (Math.abs(a.x - b.x) < 1 || Math.abs(a.y - b.y) < 1) return ends;
+  // Between a side and a top or bottom, one corner is enough.
+  const from = el.startBinding?.anchor;
+  const to = el.endBinding?.anchor;
+  const upright = (anchor: string) => anchor === 'top' || anchor === 'bottom';
+  if (from && to && from !== 'auto' && to !== 'auto' && upright(from) !== upright(to)) {
+    return [a, upright(from) ? { x: a.x, y: b.y } : { x: b.x, y: a.y }, b];
+  }
+  if (el.elbow === 'v') {
+    const y = (a.y + b.y) / 2;
+    return [a, { x: a.x, y }, { x: b.x, y }, b];
+  }
+  const x = (a.x + b.x) / 2;
+  return [a, { x, y: a.y }, { x, y: b.y }, b];
 }
 
 /** A pen stroke in board space, turned the way it is drawn. */

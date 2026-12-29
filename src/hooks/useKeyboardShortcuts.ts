@@ -253,6 +253,15 @@ export function useKeyboardShortcuts(): void {
       void state.copySelectionImage({ silent: true });
     };
 
+    // Safari's engine keeps Copy, Cut and Paste disabled outside text fields unless the page
+    // claims them first, and a disabled command never reaches the listeners below.
+    const claim = (event: Event) => {
+      const state = useStore.getState();
+      if (state.dialog || state.confirm || state.editingId || !state.doc) return;
+      if (isEditableTarget(event.target)) return;
+      if (event.type !== 'beforepaste' && state.selection.length === 0) return;
+      event.preventDefault();
+    };
 
     const onCopy = (event: ClipboardEvent) => {
       const state = useStore.getState();
@@ -336,6 +345,8 @@ export function useKeyboardShortcuts(): void {
       }
     };
 
+    const claims = ['beforecopy', 'beforecut', 'beforepaste'];
+    for (const name of claims) document.addEventListener(name, claim);
     document.addEventListener('copy', onCopy);
     document.addEventListener('cut', onCut);
     document.addEventListener('paste', onPaste);
@@ -353,6 +364,7 @@ export function useKeyboardShortcuts(): void {
     });
 
     return () => {
+      for (const name of claims) document.removeEventListener(name, claim);
       document.removeEventListener('copy', onCopy);
       document.removeEventListener('cut', onCut);
       document.removeEventListener('paste', onPaste);

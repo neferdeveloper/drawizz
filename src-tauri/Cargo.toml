@@ -1,6 +1,6 @@
 [package]
 name = "drawizz"
-version = "1.8.0"
+version = "1.9.0"
 description = "Drawizz — a local-first whiteboard for Windows"
 authors = ["Drawizz"]
 edition = "2021"
@@ -21,3 +21,4 @@ serde_json = "1"
 rand = "0.8"
 local-ip-address = "0.6"
 tauri-plugin-http = "2.9.0"
+percent-encoding = "2"

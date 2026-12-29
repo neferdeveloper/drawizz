@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { t } from '../i18n';
-import { createId, estimateTextHeight, estimateTextWidth } from './factory';
+import { createId } from './factory';
+import { textBox } from './textLayout';
 import { FORMULA_MAX_LENGTH, formulaSize } from './formula';
 import { isSafeColor } from './color';
 import { isSafeImageSrc } from './image';
@@ -90,6 +91,7 @@ const textElementSchema = z.object({
   fontSize: z.number().finite().min(6).max(200),
   fontFamily: z.enum(['sans', 'serif', 'hand', 'mono']),
   align: alignSchema,
+  wrap: z.boolean().optional(),
 });
 
 const formulaElementSchema = z.object({
@@ -111,10 +113,12 @@ const linearElementSchema = z.object({
   startBinding: bindingSchema.optional(),
   endBinding: bindingSchema.optional(),
   arrowhead: z.enum(['none', 'end', 'both']),
+  elbow: z.enum(['v', 'h']).optional(),
   label: z
     .object({
       text: z.string().max(LIMITS.maxTextLength),
       fontSize: z.number().finite().min(6).max(200),
+      fontFamily: z.enum(['sans', 'serif', 'hand', 'mono']).optional(),
     })
     .optional(),
 });
@@ -302,8 +306,9 @@ export function validateScene(input: unknown): ValidationResult {
   for (const id of order) {
     const el = elements[id]!;
     if (el.type === 'text') {
-      el.w = Math.max(el.w, estimateTextWidth(el.text, el.fontSize));
-      el.h = Math.max(el.h, estimateTextHeight(el.text, el.fontSize));
+      const box = textBox(el);
+      el.w = Math.max(el.w, box.w);
+      el.h = Math.max(el.h, box.h);
     }
     if (el.type === 'formula' && (!el.w || !el.h)) {
       // Preserve user resizing across save/import. Only repair an empty frame.

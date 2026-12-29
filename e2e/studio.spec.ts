@@ -36,11 +36,12 @@ test('pen presets, align, undo, minimap, focus mode', async ({ page }) => {
   await page.locator('.studio-colors button').nth(2).click();
   await page.locator('.studio-weights button').nth(2).click();
   await page.locator('.studio-brush .icon-btn').click();
-  await page.keyboard.press('r');
   for (const [x, y] of [
     [210, 210],
     [520, 430],
   ]) {
+    // One shape at a time: after drawing, the pointer selects again.
+    await page.keyboard.press('r');
     await page.mouse.move(x!, y!);
     await page.mouse.down();
     await page.mouse.move(x! + 100, y! + 80, { steps: 6 });

@@ -11,6 +11,7 @@ import {
   inkForTheme,
 } from '../../domain/factory';
 import {
+  containsPoint,
   elementBounds,
   elementsInBox,
   handlePoint,
@@ -27,6 +28,7 @@ import {
   expandGroups,
   moveElements,
   replaceElement,
+  resizeHandles,
   resizeElements,
   rotateElements,
   selectionBounds,
@@ -45,6 +47,8 @@ import { isBindable, isLinear, isShape } from '../../domain/types';
 import { ElementView } from './ElementView';
 import { SelectionOverlay, ROTATE_HANDLE_OFFSET } from './SelectionOverlay';
 import { InlineTextEditor } from './InlineTextEditor';
+import { GroupFrames } from './GroupFrames';
+import { SelectionInk } from './SelectionInk';
 import { ZoomControls } from './ZoomControls';
 import { EmptyBoard } from './EmptyBoard';
 import { CanvasFeedback, SelectionActions } from './CanvasFeedback';
@@ -97,7 +101,7 @@ type Interaction =
     }
   | { kind: 'draw'; tool: Tool; start: Point; points: Point[] }
   | { kind: 'erase'; removed: string[] }
-  | { kind: 'connect'; sourceId: string; start: Point };
+  | { kind: 'connect'; sourceId: string; start: Point; clientStart: Point; started: boolean };
 
 const CURSOR_FOR_HANDLE: Record<Handle, string> = {
   nw: 'nwse-resize',
@@ -121,6 +125,8 @@ const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 /** How far a press may wander, in screen pixels, and still count as a tap. */
 const TAP_SLOP = 10;
 const TAP_MS = 350;
+/** A new arrow needs a real pull. A click, or a double click with a slip, only selects. */
+const CONNECT_PULL = 16;
 /** The hand often brushes the glass as the pen lifts, so taps right after it are ignored. */
 const TAP_AFTER_PEN_MS = 250;
 /** A second tap within this time belongs to the first one. */
@@ -136,17 +142,26 @@ const constrainAngle = (start: Point, end: Point): Point => {
   return { x: start.x + Math.cos(snapped) * length, y: start.y + Math.sin(snapped) * length };
 };
 
+function withoutText(el: Element): Element {
+  if (el.type === 'text') return { ...el, text: '', wrap: false };
+  return 'label' in el ? ({ ...el, label: undefined } as Element) : el;
+}
+
 // Viewport changes and hover feedback must not rerender every stroke.
 const BoardInk = memo(function BoardInk({
   elements,
   order,
   white,
-}: SceneShapes & { white: boolean }) {
+  editing,
+}: SceneShapes & { white: boolean; editing: string | null }) {
   return (
     <g id="board-ink">
       {order.map((id) => {
         const el = elements[id];
-        return el && !el.hidden ? <ElementView key={id} el={white ? onPaper(el) : el} /> : null;
+        if (!el || el.hidden) return null;
+        // The editor shows the text that is being typed; a second copy underneath blurs it.
+        const shown = id === editing ? withoutText(el) : el;
+        return <ElementView key={id} el={white ? onPaper(shown) : shown} />;
       })}
     </g>
   );
@@ -186,6 +201,8 @@ export function CanvasStage() {
   const fingerTap = useRef<{ id: number; at: number; client: Point } | null>(null);
   /** When a finger tap put a drawing tool away. */
   const putAwayAt = useRef(-Infinity);
+  /** The press before this one, to tell a double click from two separate presses. */
+  const lastPress = useRef({ at: -Infinity, client: { x: 0, y: 0 } });
   const pinchRef = useRef<{
     startDist: number;
     startZoom: number;
@@ -215,6 +232,15 @@ export function CanvasStage() {
   const box = shapes ? selectionBounds(shapes, selection) : null;
   const selectedSingle =
     selection.length === 1 && doc ? (doc.elements[selection[0]!] ?? null) : null;
+  // A text has no outline of its own, so its frame keeps some distance from the letters.
+  const air = selectedSingle?.type === 'text' ? 6 / vp.zoom : 0;
+  const frame = box && {
+    x: box.x - air,
+    y: box.y - air,
+    w: box.w + air * 2,
+    h: box.h + air * 2,
+  };
+  const handles = shapes ? resizeHandles(shapes, selection) : [];
   const selectedLinear = selectedSingle && isLinear(selectedSingle) ? selectedSingle : null;
   const endpoints =
     selectedLinear && !selectedLinear.locked
@@ -394,21 +420,21 @@ export function CanvasStage() {
   };
 
   const hitSelectionHandle = (point: Point): Handle | null => {
-    if (!box || !shapes || selection.length === 0) return null;
-    if (selectedLinear) return null;
+    if (!frame || selection.length === 0 || selectedLinear || selectedSingle?.locked) return null;
     const screen = worldToScreen(vp, point.x, point.y);
-    for (const handle of ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as Handle[]) {
-      const hp = handlePoint(box, handle);
-      const hpScreen = worldToScreen(vp, hp.x, hp.y);
-      if (distance(screen, hpScreen) <= 10) return handle;
+    let nearest: { handle: Handle; far: number } | null = null;
+    for (const handle of handles) {
+      const at = handlePoint(frame, handle);
+      const far = distance(screen, worldToScreen(vp, at.x, at.y));
+      if (far <= 10 && (!nearest || far < nearest.far)) nearest = { handle, far };
     }
-    return null;
+    return nearest?.handle ?? null;
   };
 
   /** The rotate knob floats a fixed number of screen pixels above the frame. */
   const rotateHandlePoint = (): Point | null => {
-    if (!box) return null;
-    const top = worldToScreen(vp, box.x + box.w / 2, box.y);
+    if (!frame) return null;
+    const top = worldToScreen(vp, frame.x + frame.w / 2, frame.y);
     return { x: top.x, y: top.y - ROTATE_HANDLE_OFFSET };
   };
 
@@ -445,11 +471,15 @@ export function CanvasStage() {
     return null;
   };
 
-  const hitConnectDot = (point: Point): { elementId: string; side: Side; start: Point } | null => {
+  const hitConnectDot = (
+    point: Point,
+    from: Element | null = hovered,
+  ): { elementId: string; side: Side; start: Point } | null => {
     const state = useStore.getState();
     if (!state.doc || state.tool !== 'select') return null;
-    const candidate =
-      hovered && isBindable(hovered) ? hovered : (bindableNearDot(point) ?? hitBindableAt(point));
+    // Only dots that are on screen: a selected shape shows handles instead, and an arrow must
+    // never start from something invisible.
+    const candidate = from && isBindable(from) ? from : null;
     if (!candidate || candidate.hidden || candidate.locked) return null;
     const bounds = elementBounds(candidate);
     const screen = worldToScreen(vp, point.x, point.y);
@@ -478,13 +508,22 @@ export function CanvasStage() {
     }
     const others = selected.filter((id) => !own.includes(id));
     if (additive) return { ids: selected, onTap: others };
-    // A group member picked on its own (double-click, layer list) stays on its own.
-    return { ids: selected, onTap: others.length > 0 ? own : null };
+    // A group member picked on its own (double-click, layer list) can be dragged on its own;
+    // tapping it once more takes the whole group again.
+    const alone = own.some((id) => !selected.includes(id));
+    return { ids: selected, onTap: others.length > 0 || alone ? own : null };
   };
 
   const placeText = (world: Point) => {
     const state = useStore.getState();
-    const text = createText(world.x, world.y - 10, '', penStyle(), state.textSize);
+    const text = createText(
+      world.x,
+      world.y - state.textSize * 0.65,
+      '',
+      penStyle(),
+      state.textSize,
+      state.textFont,
+    );
     state.setTool('select');
     state.addElementsCommit([text], { select: true });
     state.setEditing(text.id);
@@ -620,6 +659,11 @@ export function CanvasStage() {
 
     const world = worldFromEvent(event);
     stage.setPointerCapture(event.pointerId);
+    const client = { x: event.clientX, y: event.clientY };
+    const again =
+      event.timeStamp - lastPress.current.at < DOUBLE_TAP_MS &&
+      distance(lastPress.current.client, client) < TAP_SLOP;
+    lastPress.current = { at: event.timeStamp, client };
 
     if (state.tool === 'select') {
       if (hitRotateHandle(world)) {
@@ -671,11 +715,17 @@ export function CanvasStage() {
         return;
       }
 
-      const dot = hitConnectDot(world);
+      // The second half of a double click never pulls out an arrow, however far it slips.
+      const dot = again ? null : hitConnectDot(world);
       if (dot) {
-        interaction.current = { kind: 'connect', sourceId: dot.elementId, start: dot.start };
+        interaction.current = {
+          kind: 'connect',
+          sourceId: dot.elementId,
+          start: dot.start,
+          clientStart: client,
+          started: false,
+        };
         setMode('connect');
-        updateDraft(createLinear('arrow', dot.start, dot.start, penStyle()));
         return;
       }
 
@@ -899,7 +949,14 @@ export function CanvasStage() {
         state.beginHistory();
         interactionState.started = true;
       }
-      const pointer = snapPoint(world, event.altKey);
+      // Counted from where the handle was grabbed, so nothing jumps on the first movement.
+      const grip = handlePoint(interactionState.bounds, interactionState.handle);
+      const reached = {
+        x: grip.x + world.x - interactionState.start.x,
+        y: grip.y + world.y - interactionState.start.y,
+      };
+      // Letters have no business on the grid; it would make their size jump.
+      const pointer = snapPoint(reached, event.altKey || selectedSingle?.type === 'text');
       const resized = resizeElements(
         interactionState.originals,
         interactionState.ids,
@@ -1019,6 +1076,9 @@ export function CanvasStage() {
     }
 
     if (interactionState.kind === 'connect') {
+      const pulled = distance(interactionState.clientStart, { x: event.clientX, y: event.clientY });
+      if (!interactionState.started && pulled < CONNECT_PULL) return;
+      interactionState.started = true;
       const snapped = snapPoint(world);
       updateDraft(createLinear('arrow', interactionState.start, snapped, penStyle()));
       return;
@@ -1027,7 +1087,9 @@ export function CanvasStage() {
     if (mode === 'idle' && state.tool === 'select') {
       const handle = hitSelectionHandle(world);
       const endpoint = hitEndpointHandle(world);
-      const dot = hitConnectDot(world);
+      const near = bindableNearDot(world);
+      const beside = near && !selection.includes(near.id) ? near : null;
+      const dot = hitConnectDot(world, hovered ?? beside);
       const hit = hitTest(state.doc.elements, state.doc.order, world, worldTolerance(6));
       if (hitRotateHandle(world)) setSelectionCursor('grab');
       else if (handle) setSelectionCursor(CURSOR_FOR_HANDLE[handle]);
@@ -1036,11 +1098,10 @@ export function CanvasStage() {
       else if (hit) setSelectionCursor('move');
       else setSelectionCursor('default');
 
-      const hoveredBindable = bindableNearDot(world);
       const nextHovered = dot
         ? dot.elementId
-        : hoveredBindable && !hoveredBindable.locked
-          ? hoveredBindable.id
+        : near && !near.locked
+          ? near.id
           : hit && !hit.locked && isBindable(hit)
             ? hit.id
             : null;
@@ -1079,25 +1140,21 @@ export function CanvasStage() {
     if (interactionState.tool === 'arrow' || interactionState.tool === 'line') {
       if (el.type !== 'arrow' && el.type !== 'line') return;
       const pts = linearPoints(el);
-      let candidate = el;
+      // A click draws nothing: the hint on screen says to drag, and the tool stays ready.
       if (pts.length < 2 || distance(pts[0]!, pts[1]!) < 6) {
-        const end = { x: interactionState.start.x + 140, y: interactionState.start.y };
-        candidate = createLinear(
-          interactionState.tool,
-          interactionState.start,
-          end,
-          penStyle(),
-        ) as typeof el;
+        updateDraft(null);
+        return;
       }
-      const startHit = hitBindableAt(linearPoints(candidate)[0]!);
-      const end = linearPoints(candidate)[1] ?? world;
+      const startHit = hitBindableAt(pts[0]!);
+      const end = pts[1] ?? world;
       const endHit = hitBindableAt(end, startHit ? [startHit.id] : []);
       const updated: LinearElement = {
-        ...candidate,
+        ...el,
         startBinding: startHit ? makeBinding(startHit.id) : undefined,
         endBinding: endHit ? makeBinding(endHit.id) : undefined,
       };
       state.addElementsCommit([updated], { select: true });
+      if (state.drawOnce) useStore.setState({ tool: 'select' });
       updateDraft(null);
       return;
     }
@@ -1116,6 +1173,7 @@ export function CanvasStage() {
       ) as typeof el;
     }
     state.addElementsCommit([candidate], { select: true });
+    if (state.drawOnce) useStore.setState({ tool: 'select' });
     updateDraft(null);
   };
 
@@ -1154,9 +1212,11 @@ export function CanvasStage() {
       }
     } else if (interactionState.kind === 'connect') {
       const target = hitBindableAt(world, [interactionState.sourceId]);
-      if (!target && distance(interactionState.start, world) <= worldTolerance(14)) {
+      const source = state.doc?.elements[interactionState.sourceId];
+      const cameBack = !target && source && containsPoint(elementBounds(source), world);
+      if (!interactionState.started || cameBack) {
         // A click near an edge lands on a connect dot. Without a drag it means "select
-        // this shape", not "leave an invisible, zero-length arrow here".
+        // this shape", not "leave an arrow here". Dragging back in takes the arrow back.
         const shapes = state.doc && { elements: state.doc.elements, order: state.doc.order };
         if (shapes) state.select(expandGroups(shapes, [interactionState.sourceId]));
       } else {
@@ -1209,7 +1269,10 @@ export function CanvasStage() {
     // The first tap only put the pen away; the second must not open a text box right after it.
     if (event.timeStamp - putAwayAt.current < DOUBLE_TAP_MS) return;
     const world = worldFromEvent(event);
-    const hit = hitTest(state.doc.elements, state.doc.order, world, worldTolerance(8));
+    // Just outside an edge still means that shape, not a new text next to it.
+    const hit =
+      hitTest(state.doc.elements, state.doc.order, world, worldTolerance(8)) ??
+      bindableNearDot(world);
     if (hit) {
       state.select([hit.id]);
       // A pyramid edits its levels from the inspector, not as a single label — but the
@@ -1271,6 +1334,31 @@ export function CanvasStage() {
     return () => stage.removeEventListener('wheel', onWheel);
   }, [loading, docPresent]);
 
+  // Safari's engine, used by the Mac app, reports a trackpad pinch as gesture events with a
+  // running scale instead of the Ctrl+wheel that Chromium sends.
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || !('GestureEvent' in window) || navigator.maxTouchPoints > 0) return;
+    let last = 1;
+    const onGesture = (raw: Event) => {
+      raw.preventDefault();
+      const event = raw as Event & { scale: number; clientX: number; clientY: number };
+      const scale = event.type === 'gesturestart' ? 1 : event.scale;
+      if (event.type === 'gesturechange' && scale > 0) {
+        const rect = stage.getBoundingClientRect();
+        const state = useStore.getState();
+        if (state.doc) {
+          state.zoomAt(scale / last, event.clientX - rect.left, event.clientY - rect.top);
+        }
+      }
+      last = scale > 0 ? scale : last;
+    };
+    const events = ['gesturestart', 'gesturechange', 'gestureend'];
+    for (const name of events) stage.addEventListener(name, onGesture, { passive: false });
+    return () => {
+      for (const name of events) stage.removeEventListener(name, onGesture);
+    };
+  }, [loading, docPresent]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1368,15 +1456,32 @@ export function CanvasStage() {
 
         <svg className="world-layer" aria-hidden="true">
           <g transform={`translate(${vp.x} ${vp.y}) scale(${vp.zoom})`}>
-            <BoardInk elements={doc.elements} order={doc.order} white={white} />
+            {selection.length > 1 || selectedLinear ? (
+              <SelectionInk elements={doc.elements} selection={selection} zoom={vp.zoom} />
+            ) : null}
+            <BoardInk
+              elements={doc.elements}
+              order={doc.order}
+              white={white}
+              editing={editingId}
+            />
             {draft ? <ElementView el={white ? onPaper(draft) : draft} preview /> : null}
           </g>
         </svg>
 
         {hovered && !hovered.hidden && <HoverOutline el={hovered} vp={vp} />}
+        {mode === 'idle' || mode === 'marquee' ? (
+          <GroupFrames
+            elements={doc.elements}
+            order={doc.order}
+            ids={hovered ? [...selection, hovered.id] : selection}
+            vp={vp}
+          />
+        ) : null}
         <SelectionOverlay
           viewport={vp}
-          bounds={box}
+          bounds={editingId ? null : frame}
+          handles={handles}
           showHandles={showHandles}
           endpoints={endpoints}
           connectBounds={connectBounds}
@@ -1431,8 +1536,8 @@ export function CanvasStage() {
         {editingId ? <InlineTextEditor key={editingId} /> : null}
       </div>
       <CanvasFeedback />
-      {box && tool === 'select' && mode === 'idle' && !menu && !editingId && (
-        <SelectionActions bounds={box} vp={vp} />
+      {frame && tool === 'select' && mode === 'idle' && !menu && !editingId && (
+        <SelectionActions bounds={frame} vp={vp} />
       )}
       <ZoomControls />
     </div>

@@ -17,10 +17,19 @@ import {
 } from './render';
 import { formulaFrame, itemTransform, layoutFormula } from './formula';
 import { sketchOutline } from './sketch';
+import { textLines } from './textLayout';
 import { isLinear, isShape, type Element, type SceneDoc, type ShapeElement } from './types';
 import { boundsOfElements } from './geometry';
 
 export const PNG_MAX_DIMENSION = 8192;
+
+/** Turns finished markup around the middle of its element, the way the canvas shows it. */
+function turned(el: Element, markup: string): string {
+  if (el.angle === 0) return markup;
+  const degrees = ((el.angle * 180) / Math.PI).toFixed(2);
+  const middle = `${(el.x + el.w / 2).toFixed(2)} ${(el.y + el.h / 2).toFixed(2)}`;
+  return `<g transform="rotate(${degrees} ${middle})">${markup}</g>`;
+}
 
 export function escapeXml(value: string): string {
   return value
@@ -188,14 +197,14 @@ function elementMarkup(el: Element): string {
     if (!label) return shapeMarkup(el);
     const layout = shapeLabelLayout(el);
     if (!layout) return shapeMarkup(el);
-    return `${shapeMarkup(el)}${textLinesMarkup(layout.lines, layout.x, layout.y, layout.fontSize, layout.lineHeight, label.align ?? 'center', el.style.stroke, el.style.opacity, layout.family)}`;
+    return `${shapeMarkup(el)}${turned(el, textLinesMarkup(layout.lines, layout.x, layout.y, layout.fontSize, layout.lineHeight, label.align ?? 'center', el.style.stroke, el.style.opacity, layout.family))}`;
   }
   if (el.type === 'formula') {
     return formulaMarkup(el);
   }
   if (el.type === 'text') {
-    return textMarkup(
-      el.text,
+    const markup = textMarkup(
+      textLines(el).join('\n'),
       textX(el),
       el.y + el.fontSize,
       el.fontSize,
@@ -204,6 +213,7 @@ function elementMarkup(el: Element): string {
       el.style.opacity,
       fontForFamily(el.fontFamily),
     );
+    return turned(el, markup);
   }
   if (el.type === 'freehand') {
     const rotate =
@@ -238,6 +248,7 @@ function elementMarkup(el: Element): string {
         'center',
         el.style.stroke,
         el.style.opacity,
+        fontForFamily(label.fontFamily ?? 'sans'),
       );
     }
     return `<g opacity="${el.style.opacity}"><polyline points="${pts}" fill="none" stroke="${escapeXml(el.style.stroke)}" stroke-width="${el.style.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${dashMarkup(el)}/>${heads.join('')}</g>${labelMarkup}`;
@@ -429,6 +440,16 @@ function drawFormula(
   ctx.restore();
 }
 
+/** Turns the canvas around the middle of an element; the caller saves and restores it. */
+function turn(ctx: CanvasRenderingContext2D, el: Element): void {
+  if (el.angle === 0) return;
+  const x = el.x + el.w / 2;
+  const y = el.y + el.h / 2;
+  ctx.translate(x, y);
+  ctx.rotate(el.angle);
+  ctx.translate(-x, -y);
+}
+
 function drawElement(
   ctx: CanvasRenderingContext2D,
   el: Element,
@@ -477,7 +498,7 @@ function drawElement(
       ctx.globalAlpha = el.style.opacity;
       ctx.stroke(path);
     }
-    ctx.restore();
+    // Still inside the turned frame, so the labels turn along with their levels.
     for (const row of rows) {
       if (!row.text) continue;
       drawTextBlock(
@@ -491,6 +512,7 @@ function drawElement(
         el.style.opacity,
       );
     }
+    ctx.restore();
     return;
   }
   if (isShape(el)) {
@@ -498,6 +520,7 @@ function drawElement(
     const layout = el.label ? shapeLabelLayout(el) : null;
     if (layout) {
       ctx.save();
+      turn(ctx, el);
       ctx.globalAlpha = el.style.opacity;
       ctx.fillStyle = el.style.stroke;
       ctx.font = `${layout.fontSize}px ${layout.family}`;
@@ -515,9 +538,11 @@ function drawElement(
     return;
   }
   if (el.type === 'text') {
+    ctx.save();
+    turn(ctx, el);
     drawTextBlock(
       ctx,
-      el.text,
+      textLines(el).join('\n'),
       textX(el),
       el.y + el.fontSize,
       el.fontSize,
@@ -526,16 +551,13 @@ function drawElement(
       el.style.opacity,
       fontForFamily(el.fontFamily),
     );
+    ctx.restore();
     return;
   }
   if (el.type === 'freehand') {
     const path = new Path2D(freehandPath(el));
     ctx.save();
-    if (el.angle !== 0) {
-      ctx.translate(el.x + el.w / 2, el.y + el.h / 2);
-      ctx.rotate(el.angle);
-      ctx.translate(-(el.x + el.w / 2), -(el.y + el.h / 2));
-    }
+    turn(ctx, el);
     ctx.globalAlpha = el.style.opacity;
     ctx.strokeStyle = el.style.stroke;
     ctx.lineWidth = el.style.strokeWidth;
@@ -588,6 +610,7 @@ function drawElement(
         'center',
         el.style.stroke,
         el.style.opacity,
+        fontForFamily(el.label.fontFamily ?? 'sans'),
       );
     }
   }

@@ -1,4 +1,5 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import { shortcutLabel } from '../../utils/platform';
 
 interface IconButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   label: string;
@@ -20,14 +21,15 @@ export function IconButton({
   type = 'button',
   ...rest
 }: IconButtonProps) {
+  const keys = shortcut ? shortcutLabel(shortcut) : undefined;
   return (
     <button
       type={type}
       className={`icon-btn icon-btn-${variant} ${active ? 'is-active' : ''} ${tone === 'danger' ? 'is-danger' : ''} ${className}`.trim()}
-      aria-label={shortcut ? `${label} (${shortcut})` : label}
+      aria-label={keys ? `${label} (${keys})` : label}
       aria-pressed={active || undefined}
-      data-tip={shortcut ? `${label} · ${shortcut}` : label}
-      data-shortcut={shortcut}
+      data-tip={keys ? `${label} · ${keys}` : label}
+      data-shortcut={keys}
       {...rest}
     >
       {children}

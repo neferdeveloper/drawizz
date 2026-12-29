@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo, useLayoutEffect } from 'react';
+import { Fragment, useState, useRef, useEffect, useMemo, useLayoutEffect } from 'react';
 import {
   Eye,
   EyeOff,
@@ -33,7 +33,7 @@ import {
 import { useStore } from '../../state/store';
 import { foldSearch, elementTypeLabel } from '../../utils/format';
 import type { Element } from '../../domain/types';
-import { groupStateOf } from '../../domain/operations';
+import { groupStateOf, listGroups } from '../../domain/operations';
 import { useT, type Translator } from '../../i18n/useT';
 
 /** Holding a layer this long starts picking several, as in any phone list. */
@@ -134,6 +134,11 @@ export function LayersPanel({ expanded, expand }: { expanded: boolean; expand: (
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'all' | 'shown' | 'hidden'>('all');
   const [limit, setLimit] = useState(300);
+  const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
+  const groups = useMemo(
+    () => (elements && order ? listGroups({ elements, order }) : null),
+    [elements, order],
+  );
   const [renaming, setRenaming] = useState<string | null>(null);
   const [drag, setDrag] = useState<string | null>(null);
   const [drop, setDrop] = useState<Drop | null>(null);
@@ -248,6 +253,20 @@ export function LayersPanel({ expanded, expand }: { expanded: boolean; expand: (
     if (state.tool !== 'select') state.setTool('select');
     if (multi) state.toggleSelected(id);
     else state.select([id]);
+  }
+  function chooseGroup(members: string[], additive: boolean) {
+    const state = useStore.getState();
+    if (state.tool !== 'select') state.setTool('select');
+    const shown = members.filter((id) => !elements?.[id]?.hidden);
+    if (!additive) return state.select(shown);
+    const all = shown.every((id) => selectedIds.has(id));
+    const others = state.selection.filter((id) => !shown.includes(id));
+    state.select(all ? others : [...others, ...shown]);
+  }
+  function fold(groupId: string) {
+    const next = new Set(folded);
+    if (!next.delete(groupId)) next.add(groupId);
+    setFolded(next);
   }
   function endPress() {
     if (longPress.current) window.clearTimeout(longPress.current.timer);
@@ -419,9 +438,59 @@ export function LayersPanel({ expanded, expand }: { expanded: boolean; expand: (
             const renameLabel = t('layers.rename', { name });
             const locate = t('layers.locate', { name });
             const color = el.type === 'image' ? '#238cdc' : el.style.stroke;
-            return (
+            const { groupId } = el;
+            const group = groupId ? groups?.get(groupId) : undefined;
+            const opens = group && elements[visible[index - 1] ?? '']?.groupId !== groupId;
+            const closed = groupId !== undefined && folded.has(groupId) && !query;
+            const whole = group?.ids.every((member) => selectedIds.has(member)) ?? false;
+            const header = group && groupId && opens && (
               <li
-                key={id}
+                className={'layer-group' + (whole ? ' is-selected' : '')}
+                onPointerEnter={(e) => {
+                  if (e.pointerType === 'mouse') useStore.getState().setHovered(id);
+                }}
+                onPointerLeave={() => useStore.getState().setHovered(null)}
+              >
+                <button
+                  type="button"
+                  className="layer-fold"
+                  aria-expanded={!closed}
+                  aria-label={t(closed ? 'group.unfold' : 'group.fold')}
+                  title={t(closed ? 'group.unfold' : 'group.fold')}
+                  onClick={() => fold(groupId)}
+                >
+                  <ChevronRight size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="layer-group-main"
+                  aria-pressed={whole}
+                  onClick={(e) =>
+                    chooseGroup(group.ids, multi || e.shiftKey || e.ctrlKey || e.metaKey)
+                  }
+                >
+                  <Group size={15} aria-hidden="true" />
+                  <b>{t('group.name', { number: group.number })}</b>
+                  <span>{t.count('element', group.ids.length)}</span>
+                </button>
+                {!multi && (
+                  <button
+                    type="button"
+                    className="layer-action"
+                    aria-label={t('group.ungroup')}
+                    title={t('group.ungroup')}
+                    onClick={() => {
+                      chooseGroup(group.ids, false);
+                      useStore.getState().ungroupSelection();
+                    }}
+                  >
+                    <Ungroup size={15} />
+                  </button>
+                )}
+              </li>
+            );
+            const row = closed ? null : (
+              <li
                 data-layer={id}
                 ref={id === selectedId ? selectedRow : null}
                 className={
@@ -431,6 +500,7 @@ export function LayersPanel({ expanded, expand }: { expanded: boolean; expand: (
                 }
                 data-hidden={!!el.hidden}
                 data-multi={multi || undefined}
+                data-grouped={group ? true : undefined}
                 data-dragging={drag === id}
                 data-drop={
                   drop?.target === id && id !== drag ? (drop.above ? 'above' : 'below') : undefined
@@ -624,6 +694,12 @@ export function LayersPanel({ expanded, expand }: { expanded: boolean; expand: (
                   </>
                 )}
               </li>
+            );
+            return (
+              <Fragment key={id}>
+                {header}
+                {row}
+              </Fragment>
             );
           })}
         </ul>

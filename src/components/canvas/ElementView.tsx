@@ -14,6 +14,7 @@ import {
 } from '../../domain/render';
 import { isLinear, isShape, type Element } from '../../domain/types';
 import { sketchOutline } from '../../domain/sketch';
+import { textLines } from '../../domain/textLayout';
 import { FormulaView } from './FormulaView';
 
 function LabelLines({
@@ -220,7 +221,7 @@ export function ElementView({ el, preview = false }: { el: Element; preview?: bo
 
   if (el.type === 'text') {
     const anchor = textAnchorFor(el.align);
-    const lines = el.text.split('\n');
+    const lines = textLines(el);
     return (
       <g opacity={opacity} transform={el.angle === 0 ? undefined : `rotate(${(el.angle * 180) / Math.PI} ${el.x + el.w / 2} ${el.y + el.h / 2})`}>
         <LabelLines
@@ -286,6 +287,7 @@ export function ElementView({ el, preview = false }: { el: Element; preview?: bo
             fontSize={label.fontSize}
             anchor="middle"
             color={el.style.stroke}
+            family={fontForFamily(label.fontFamily ?? 'sans')}
           />
         ) : null}
       </g>

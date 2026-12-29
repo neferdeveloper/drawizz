@@ -37,4 +37,30 @@ describe('platform detection', () => {
     expect(platform()).toBe('web');
     expect(isWindowsApp()).toBe(false);
   });
+
+  it('tells the Mac app apart from Windows and shows Mac keys', async () => {
+    vi.resetModules();
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} } as unknown as Window);
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)',
+    });
+    const { platform, isWindowsApp, isMacApp, shortcutLabel, commandText } = await import(
+      '../utils/platform'
+    );
+    expect(platform()).toBe('macos');
+    expect(isMacApp()).toBe(true);
+    expect(isWindowsApp()).toBe(false);
+    expect(shortcutLabel('Ctrl Shift Z / Ctrl Y')).toBe('⌘⇧Z / ⌘Y');
+    expect(shortcutLabel('Ctrl Alt C')).toBe('⌘⌥C');
+    expect(shortcutLabel('Ctrl + wheel')).toBe('⌘ + wheel');
+    expect(shortcutLabel('Alt + drag')).toBe('⌥ + drag');
+    expect(shortcutLabel('Shift 1')).toBe('⇧1');
+    expect(commandText('Word’e Ctrl+V ile yapıştırın.')).toBe('Word’e ⌘V ile yapıştırın.');
+    expect(commandText('Alt')).toBe('Alt');
+  });
+
+  it('keeps Ctrl labels on Windows', async () => {
+    const { shortcutLabel } = await load(true, false);
+    expect(shortcutLabel('Ctrl Shift Z')).toBe('Ctrl Shift Z');
+  });
 });

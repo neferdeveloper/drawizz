@@ -14,6 +14,9 @@ Hiçbir bulut, üyelik veya telemetri yoktur; tahtalarınız cihazınızda kalı
 
 ## Özellikler
 
+- **1.9.0:** Seçili kutuya tek dokunuşla **Dal ekle** (karar ağacı, zihin haritası, organizasyon şeması),
+  köşeli oklar, adlandırılmış ve katlanabilen gruplar, yazarken yazı tipi/boyut/renk değiştirme,
+  kenardan çekince satıra bölünen metin. Şekil çizince seçime dönme ayarlardan kapatılabilir.
 - **1.8.0:** Beyaz tahta görünümü, kalem renkleri, ok uçları, çoklu seçim ve tablet dokunma etkileşimleri geliştirildi. Eşitleme panelinde cihaz adı, pano hedefi ve teslim geçmişi gösterilir.
 
 - Dikdörtgen, elips, elmas, yıldız, üçgen, beşgen, altıgen, çizgi, ok ve serbest çizim araçları.
@@ -22,7 +25,7 @@ Hiçbir bulut, üyelik veya telemetri yoktur; tahtalarınız cihazınızda kalı
 - Gruplama (`Ctrl G`), hizalama kılavuzları, stil kopyalama ve düz/kesikli/noktalı çizgi seçenekleri.
 - `Ctrl F` ile açık tahtadaki metin, etiket ve formüllerde arama.
 - Şekillere bağlanan oklar: şekil taşındığında veya boyutlandığında ok birlikte gelir.
-- 39 şablon (integral, türev, ikinci dereceden denklemler, birim çember dahil).
+- 43 şablon (integral, türev, ikinci dereceden denklemler, birim çember dahil).
 - **M** tuşuyla matematik yazımı: yerel MathJax TeX fontuyla çevrimdışı SVG/PNG çıktısı,
   Türkçe ifadeleri LaTeX'e çevirme desteği.
 - Piramit öğesi (2-8 düzenlenebilir seviye).
@@ -60,6 +63,9 @@ Hazır kurulum dosyaları GitHub **Releases** bölümündedir:
 
 > Not: Kurulum dosyaları imza sertifikasıyla değil, geliştirme anahtarıyla paketlenmiştir.
 
+> Kaynak kod macOS desteği de içerir; bu depoda hazır macOS paketi yayımlanmaz ve macOS derlemesi
+> burada denenmemiştir.
+
 ## Kaynaktan çalıştırma
 
 Gereksinimler: Windows 10/11, WebView2 çalışma zamanı, Node.js 20+, npm 10+.
@@ -77,6 +83,7 @@ npm run tauri:build  # Kurulum dosyası üret
 ## Veriler ve gizlilik
 
 - Tahtalar, ayarlar ve anlık görüntüler yalnızca bu cihazda tutulur.
+- Android'de tahtalar otomatik Google yedeğine dahil edilmez. Yedek için dışa aktarmayı kullanın.
 - Uygulama çalışma zamanında hiçbir sunucuya istek atmaz; tek ağ kullanımı, sizin başlattığınız
   yerel Wi-Fi eşleştirmesidir (aynı ağdaki iki cihaz arasında doğrudan bağlantı).
 - Yedek almak için **Export → All boards** ile `.drawizz` dosyası çıkarabilirsiniz.

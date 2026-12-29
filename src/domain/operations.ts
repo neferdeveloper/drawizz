@@ -1,9 +1,12 @@
-import { createId, estimateTextHeight, estimateTextWidth } from './factory';
+import { createId } from './factory';
+import { refitText, textBox } from './textLayout';
 import {
   elementBounds,
   elementCenter,
+  handlePoint,
+  HANDLES,
   linearBounds,
-  linearPoints,
+  linearEnds,
   normalizeAngle,
   resizeRect,
   rotatePoint,
@@ -169,7 +172,7 @@ function scalePoints(el: Element, group: Bounds, target: Bounds): Element | null
   const sx = group.w === 0 ? 1 : target.w / group.w;
   const sy = group.h === 0 ? 1 : target.h / group.h;
   if (isLinear(el)) {
-    const world = linearPoints(el);
+    const world = linearEnds(el);
     const mapped = world.map((p) => ({
       x: target.x + (p.x - group.x) * sx,
       y: target.y + (p.y - group.y) * sy,
@@ -238,19 +241,68 @@ function scaleText(
   const ratio = Math.abs(sx) <= Math.abs(sy) ? sx : sy;
   const scaled = Math.round(el.fontSize * Math.abs(ratio)) || el.fontSize;
   const fontSize = Math.max(minSize, Math.min(maxSize, scaled));
-  return { ...el, fontSize, ...textBoxFor(el.text, fontSize) };
+  const next = { ...el, fontSize, w: el.w * (fontSize / el.fontSize) };
+  return { ...next, ...textBox(next) };
+}
+
+/** Room for about two letters: any narrower and a text is a column of single characters. */
+const minTextWidth = (el: TextElement) => el.fontSize * 1.6;
+
+/**
+ * Resizing one text the way a word processor does. A side sets the width and the lines break
+ * to it, at the same letter size; a corner makes everything larger or smaller around the
+ * opposite corner.
+ */
+function resizeText(
+  el: TextElement,
+  frame: Bounds,
+  handle: Handle,
+  pointer: { x: number; y: number },
+): TextElement {
+  if (handle === 'e' || handle === 'w') {
+    const right = el.x + el.w;
+    const asked = handle === 'e' ? pointer.x - el.x : right - pointer.x;
+    const w = Math.max(minTextWidth(el), asked);
+    const wrapped = { ...el, wrap: true, w, x: handle === 'w' ? right - w : el.x };
+    return { ...wrapped, h: textBox(wrapped).h };
+  }
+  const opposite = { nw: 'se', n: 's', ne: 'sw', se: 'nw', s: 'n', sw: 'ne' } as const;
+  const fixed = handlePoint(frame, opposite[handle]);
+  const grabbed = handlePoint(frame, handle);
+  const diagonal = { x: grabbed.x - fixed.x, y: grabbed.y - fixed.y };
+  // How far along the diagonal the pointer is; moving across it changes nothing.
+  const along = (pointer.x - fixed.x) * diagonal.x + (pointer.y - fixed.y) * diagonal.y;
+  const asked = along / (diagonal.x ** 2 + diagonal.y ** 2 || 1);
+  const size = Math.max(MIN_TEXT_FONT, Math.min(MAX_TEXT_FONT, el.fontSize * asked));
+  const fontSize = Math.round(size * 10) / 10;
+  const ratio = fontSize / el.fontSize;
+  const scaled = { ...el, fontSize, w: el.w * ratio };
+  const box = textBox(scaled);
+  if (el.angle === 0) {
+    return {
+      ...scaled,
+      ...box,
+      x: handle.includes('w') ? el.x + el.w - box.w : el.x,
+      y: handle.includes('n') ? el.y + el.h - box.h : el.y,
+    };
+  }
+  const middle = elementCenter(el);
+  return {
+    ...scaled,
+    ...box,
+    x: fixed.x + (middle.x - fixed.x) * ratio - box.w / 2,
+    y: fixed.y + (middle.y - fixed.y) * ratio - box.h / 2,
+  };
 }
 
 /**
- * The stored box of a text element never leads its glyphs: it is always derived
- * from the text and the font size, so a board saved by an older build cannot carry
- * a box that disagrees with the ink.
+ * The handles a selection offers. A text is as tall as its lines, so it has none on top and
+ * at the bottom, and a turned one has no side that could stand for its width.
  */
-function textBoxFor(text: string, fontSize: number): { w: number; h: number } {
-  return {
-    w: Math.max(40, estimateTextWidth(text, fontSize)),
-    h: Math.max(estimateTextHeight(text, fontSize), fontSize),
-  };
+export function resizeHandles(shapes: SceneShapes, ids: string[]): Handle[] {
+  const only = ids.length === 1 ? shapes.elements[ids[0]!] : undefined;
+  if (only?.type !== 'text') return HANDLES;
+  return only.angle === 0 ? ['nw', 'ne', 'se', 'sw', 'e', 'w'] : ['nw', 'ne', 'se', 'sw'];
 }
 
 export function resizeElements(
@@ -261,6 +313,11 @@ export function resizeElements(
   pointer: { x: number; y: number },
   keepAspect: boolean,
 ): SceneShapes {
+  const only = ids.length === 1 ? shapes.elements[ids[0]!] : undefined;
+  if (only?.type === 'text') {
+    if (only.locked) return shapes;
+    return replaceElement(shapes, resizeText(only, startBounds, handle, pointer));
+  }
   const target = resizeRect(startBounds, handle, pointer, keepAspect);
   const idSet = new Set(ids);
   const elements = { ...shapes.elements };
@@ -286,7 +343,7 @@ export function setLinearEndpoint(
 ): SceneShapes {
   const el = shapes.elements[id];
   if (!el || !isLinear(el)) return shapes;
-  const pts = linearPoints(el);
+  const pts = linearEnds(el);
   const start = which === 'start' ? worldPoint : (pts[0] ?? worldPoint);
   const end = which === 'end' ? worldPoint : (pts[pts.length - 1] ?? worldPoint);
   const dx = end.x - start.x;
@@ -387,12 +444,35 @@ export function expandGroups(shapes: SceneShapes, ids: string[]): string[] {
   return [...out];
 }
 
-/** Puts the elements in one new group. Groups are flat, so existing ones are merged. */
+/**
+ * Puts the elements in one new group. Groups are flat, so existing ones are merged. The members
+ * move together in the stacking order, up to the topmost one: a group is one thing, with
+ * nothing else in between, on the board and in the layer list.
+ */
 export function groupElements(shapes: SceneShapes, ids: string[]): SceneShapes {
-  const members = ids.filter((id) => shapes.elements[id]);
+  const wanted = new Set(ids);
+  const members = shapes.order.filter((id) => wanted.has(id) && shapes.elements[id]);
   if (members.length < 2) return shapes;
   const groupId = createId('group');
-  return patchElements(shapes, members, (el) => ({ ...el, groupId }));
+  const { elements } = patchElements(shapes, members, (el) => ({ ...el, groupId }));
+  const top = members[members.length - 1]!;
+  const order = shapes.order.flatMap((id) =>
+    id === top ? members : wanted.has(id) && shapes.elements[id] ? [] : [id],
+  );
+  return { elements, order };
+}
+
+/** Every group on the board, numbered in the order they lie on top of each other. */
+export function listGroups(shapes: SceneShapes): Map<string, { number: number; ids: string[] }> {
+  const groups = new Map<string, { number: number; ids: string[] }>();
+  for (const id of shapes.order) {
+    const groupId = shapes.elements[id]?.groupId;
+    if (!groupId) continue;
+    const known = groups.get(groupId);
+    if (known) known.ids.push(id);
+    else groups.set(groupId, { number: groups.size + 1, ids: [id] });
+  }
+  return groups;
 }
 
 export function ungroupElements(shapes: SceneShapes, ids: string[]): SceneShapes {
@@ -442,12 +522,7 @@ export function updateShapeLabel(shapes: SceneShapes, id: string, text: string):
     });
   }
   if (el.type === 'text') {
-    const textEl = el as TextElement;
-    return replaceElement(shapes, {
-      ...textEl,
-      text: trimmed,
-      w: Math.max(40, textEl.w),
-    });
+    return replaceElement(shapes, refitText({ ...el, text: trimmed }));
   }
   if (isLinear(el)) {
     if (!trimmed) {
@@ -524,7 +599,7 @@ export function rotateElements(
     if (!el) continue;
     if (isLinear(el)) {
       // A connector is drawn from its points alone, so the points are what has to turn.
-      const points = linearPoints(el).map((p) => rotatePoint(p, center, turn));
+      const points = linearEnds(el).map((p) => rotatePoint(p, center, turn));
       const x = Math.min(...points.map((p) => p.x));
       const y = Math.min(...points.map((p) => p.y));
       next = replaceElement(next, {

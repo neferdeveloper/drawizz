@@ -586,6 +586,21 @@
   paint-order: stroke fill;
 }
 
+/* What belongs to the selection glows from behind, whatever shape it has. */
+.selection-ink {
+  fill: none;
+  stroke: var(--selection);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.5;
+}
+
+.selection-ink .is-area {
+  fill: var(--selection);
+  stroke: none;
+  opacity: 0.55;
+}
+
 .marquee-box {
   fill: var(--selection-soft);
   stroke: var(--selection);
@@ -788,6 +803,33 @@
 .inline-editor-wrap {
   position: absolute;
   z-index: 12;
+  display: grid;
+  align-items: center;
+}
+
+/* A free text is typed exactly where and how it will stand: no box, no padding. */
+.inline-editor-wrap[data-plain] {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 6px;
+  border-radius: 2px;
+}
+
+.inline-editor-wrap[data-plain] .inline-editor {
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  font-weight: 400;
+  letter-spacing: normal;
+}
+
+.inline-editor-wrap[data-plain] .inline-editor-hint {
+  top: calc(100% + 12px);
+  left: 0;
+  right: auto;
 }
 
 .inline-editor {

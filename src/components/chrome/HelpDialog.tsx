@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { shortcutLabel } from '../../utils/platform';
 import { Dialog } from '../ui/Dialog';
 import { Button } from '../ui/Button';
 import { DataLocation } from './DataLocation';
@@ -75,7 +76,7 @@ function ShortcutTable({ rows }: { rows: ShortcutRow[] }) {
       {rows.map((row) => (
         <div className="shortcut-row" key={row.keys}>
           <dt>
-            <kbd>{row.keys}</kbd>
+            <kbd>{shortcutLabel(row.keys)}</kbd>
           </dt>
           <dd>{t(row.labelKey)}</dd>
         </div>

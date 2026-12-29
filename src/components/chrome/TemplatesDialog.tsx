@@ -189,7 +189,6 @@ function TemplatePreview({ src, name }: { src: string; name: string }) {
 
 export function TemplatesDialog() {
   const closeDialog = useStore((s) => s.closeDialog);
-  const toast = useStore((s) => s.toast);
   const theme = useStore((s) => s.theme);
   const reduced = useStore((s) => s.reducedMotion);
   const t = useT();
@@ -286,7 +285,6 @@ export function TemplatesDialog() {
   function insert(elements: Element[]) {
     if (!useStore.getState().doc) return;
     insertTemplate(elements);
-    toast(t('templates.inserted'), 'success');
     closeDialog();
   }
   function clearSearch() {

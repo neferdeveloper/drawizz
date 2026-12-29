@@ -7,7 +7,7 @@ import {
   type Point,
   type SceneDoc,
 } from './types';
-import { sideAnchorPoint, rayToShapeEdge, linearPoints, elementBounds } from './geometry';
+import { sideAnchorPoint, rayToShapeEdge, linearEnds, elementBounds } from './geometry';
 
 export function resolveBindingPoint(
   doc: SceneDoc,
@@ -29,6 +29,20 @@ export function resolveBindingPoint(
     point = sideAnchorPoint(bounds, binding.anchor, binding.gap);
   }
   return point;
+}
+
+/** Middle of what an end is attached to, or the end itself when it is loose. */
+function aim(doc: SceneDoc, binding: Binding | undefined, loose: Point): Point {
+  const target = binding && doc.elements[binding.elementId];
+  if (!target) return loose;
+  const b = elementBounds(target);
+  return { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+}
+
+/** An elbow leaves a shape in the middle of a side; which one follows from where it goes. */
+function elbowSide(axis: 'v' | 'h', from: Point, to: Point) {
+  if (axis === 'v') return to.y >= from.y ? 'bottom' : 'top';
+  return to.x >= from.x ? 'right' : 'left';
 }
 
 export function makeBinding(elementId: string, gap = 8): Binding {
@@ -60,12 +74,23 @@ export function syncBindings(doc: SceneDoc): Record<string, Element> {
       changed = true;
     }
 
-    const pts = linearPoints(el);
+    const pts = linearEnds(el);
     const rawStart = pts[0] ?? { x: el.x, y: el.y };
     const rawEnd = pts[pts.length - 1] ?? rawStart;
 
-    const start = startBinding ? resolveBindingPoint(doc, startBinding, rawEnd) : rawStart;
-    const end = endBinding ? resolveBindingPoint(doc, endBinding, start ?? rawStart) : rawEnd;
+    let elbow = el.elbow;
+    let startAt = startBinding;
+    let endAt = endBinding;
+    if (elbow && (startAt?.anchor === 'auto' || endAt?.anchor === 'auto')) {
+      const from = aim(doc, startAt, rawStart);
+      const to = aim(doc, endAt, rawEnd);
+      elbow = Math.abs(to.y - from.y) >= Math.abs(to.x - from.x) ? 'v' : 'h';
+      if (startAt?.anchor === 'auto') startAt = { ...startAt, anchor: elbowSide(elbow, from, to) };
+      if (endAt?.anchor === 'auto') endAt = { ...endAt, anchor: elbowSide(elbow, to, from) };
+    }
+
+    const start = startAt ? resolveBindingPoint(doc, startAt, rawEnd) : rawStart;
+    const end = endAt ? resolveBindingPoint(doc, endAt, start ?? rawStart) : rawEnd;
 
     if (!start || !end) continue;
 
@@ -74,6 +99,7 @@ export function syncBindings(doc: SceneDoc): Record<string, Element> {
     const p0 = el.points[0] ?? { x: 0, y: 0 };
     const p1 = el.points[1] ?? { x: 0, y: 0 };
     const geometryChanged =
+      elbow !== el.elbow ||
       Math.abs(el.x - start.x) > 0.001 ||
       Math.abs(el.y - start.y) > 0.001 ||
       Math.abs(el.w - dx) > 0.001 ||
@@ -102,6 +128,7 @@ export function syncBindings(doc: SceneDoc): Record<string, Element> {
         ],
         startBinding,
         endBinding,
+        ...(elbow ? { elbow } : {}),
       };
     }
   }

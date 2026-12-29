@@ -2,6 +2,39 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+const DOMAINS = ['root', 'file', 'database', 'sharedpref', 'external'];
+const EXCLUDES = DOMAINS.map((domain) => `<exclude domain="${domain}" path="." />`).join('');
+
+/**
+ * Boards stay on the device: Android's automatic cloud backup would otherwise copy the web
+ * view storage to the user's Google account. The Android project is generated and not in the
+ * repository, so the rules are applied before every build. A transfer the user starts from
+ * one device to another still works.
+ */
+export function applyBackupRules(cwd) {
+  const main = join(cwd, 'src-tauri', 'gen', 'android', 'app', 'src', 'main');
+  const xml = join(main, 'res', 'xml');
+  mkdirSync(xml, { recursive: true });
+  const head = '<?xml version="1.0" encoding="utf-8"?>\n';
+  writeFileSync(
+    join(xml, 'backup_rules.xml'),
+    `${head}<full-backup-content>${EXCLUDES}</full-backup-content>\n`,
+  );
+  writeFileSync(
+    join(xml, 'data_extraction_rules.xml'),
+    `${head}<data-extraction-rules><cloud-backup>${EXCLUDES}</cloud-backup></data-extraction-rules>\n`,
+  );
+  const file = join(main, 'AndroidManifest.xml');
+  const manifest = readFileSync(file, 'utf8');
+  if (manifest.includes('@xml/data_extraction_rules')) return;
+  const next = manifest.replace(
+    '<application',
+    '<application\n        android:fullBackupContent="@xml/backup_rules"\n        android:dataExtractionRules="@xml/data_extraction_rules"',
+  );
+  if (next === manifest) throw new Error('AndroidManifest.xml has no <application> tag');
+  writeFileSync(file, next);
+}
+
 // Gradle normally asks Tauri to link the Rust output. Some Windows accounts
 // cannot create file symlinks. In that case package the same compiled files.
 export function packageNativeLibraries(options) {
@@ -41,6 +74,7 @@ export function packageNativeLibraries(options) {
 }
 
 export function buildAndroid(options) {
+  applyBackupRules(options.cwd);
   const cli = join(options.cwd, 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
   const build = (targets) => {
     const result = spawnSync(

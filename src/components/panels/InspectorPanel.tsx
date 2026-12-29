@@ -255,6 +255,97 @@ function FontSizeField({
   );
 }
 
+/** Typeface and size, for the selected text as well as for the next one. */
+function TypeControls({
+  family,
+  size,
+  onFamily,
+  onSize,
+  children,
+}: {
+  family: FontFamily;
+  size: number;
+  onFamily: (family: FontFamily) => void;
+  onSize: (size: number) => void;
+  children?: React.ReactNode;
+}) {
+  const t = useT();
+  const shown = Math.round(size);
+  return (
+    <div data-styles-text>
+      <div className="control-block">
+        <span className="control-label">{t('inspector.fontFamily')}</span>
+        <div
+          className="segmented font-family-row"
+          role="group"
+          aria-label={t('inspector.fontFamily')}
+        >
+          {FONT_FAMILIES.map((name) => (
+            <button
+              key={name}
+              type="button"
+              className={`seg-btn seg-font ${family === name ? 'is-active' : ''}`}
+              style={{ fontFamily: fontForFamily(name) }}
+              aria-pressed={family === name}
+              aria-label={t(`inspector.font.${name}` as MessageKey)}
+              title={t(`inspector.font.${name}` as MessageKey)}
+              onClick={() => onFamily(name)}
+            >
+              {t(`inspector.font.${name}` as MessageKey)}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="control-block">
+        <div className="control-label-row">
+          <span className="control-label">{t('inspector.fontSize')}</span>
+          <FontSizeField value={shown} onCommit={onSize} label={t('inspector.fontSize')} />
+        </div>
+        <div
+          className="segmented toolbar-position"
+          role="group"
+          aria-label={t('inspector.fontSize')}
+        >
+          {TEXT_SIZE_PRESETS.map(([value, key]) => (
+            <button
+              key={value}
+              type="button"
+              className={`seg-btn seg-text ${shown === value ? 'is-active' : ''}`}
+              aria-pressed={shown === value}
+              aria-label={`${t(key)} ${value}`}
+              title={`${t(key)} ${value}`}
+              onClick={() => onSize(value)}
+            >
+              {t(key)}
+            </button>
+          ))}
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** With the text tool in hand and nothing written yet: how the next text will look. */
+function NextText() {
+  const family = useStore((s) => s.textFont);
+  const size = useStore((s) => s.textSize);
+  const t = useT();
+  return (
+    <section className="inspector-section" aria-label={t('inspector.nextText')}>
+      <div className="section-heading">
+        <h3>{t('inspector.nextText')}</h3>
+      </div>
+      <TypeControls
+        family={family}
+        size={size}
+        onFamily={(next) => useStore.getState().updateSelectedFontFamily(next)}
+        onSize={(next) => useStore.getState().setTextSize(next)}
+      />
+    </section>
+  );
+}
+
 function InspectorSelection({ elementCount }: { elementCount: number }) {
   const selection = useStore((s) => s.selection);
   const doc = useStore((s) => s.doc);
@@ -264,6 +355,10 @@ function InspectorSelection({ elementCount }: { elementCount: number }) {
   const updateSelectedFontFamily = useStore((s) => s.updateSelectedFontFamily);
   const updateSelectedAlign = useStore((s) => s.updateSelectedAlign);
   const updateSelectedArrowhead = useStore((s) => s.updateSelectedArrowhead);
+  const editing = useStore((s) => s.editingId);
+  const everything = useStore(
+    (s) => s.selection.length > 1 && s.selection.length === s.doc?.order.length,
+  );
   const updatePyramidRows = useStore((s) => s.updatePyramidRows);
   const pyramidFocusRow = useStore((s) => s.pyramidFocusRow);
   const focusPyramidRow = useStore((s) => s.focusPyramidRow);
@@ -306,7 +401,8 @@ function InspectorSelection({ elementCount }: { elementCount: number }) {
   };
   const showFill = isShape(primary) && primary.type !== 'pyramid';
   const linearEl = isLinear(primary) ? primary : null;
-  const fontAvailable = hasFont(primary);
+  // While a label is being typed the shape may not have one yet.
+  const fontAvailable = hasFont(primary) || (editing === primary.id && 'style' in primary);
   const alignOf =
     primary.type === 'text'
       ? primary.align
@@ -321,10 +417,22 @@ function InspectorSelection({ elementCount }: { elementCount: number }) {
           <h2 className="selection-title">
             {elementCount === 1
               ? elementTypeLabel(primary.type, t)
-              : t.count('element', elementCount)}
+              : grouped === 'group'
+                ? t('group.count', { count: elementCount })
+                : everything
+                  ? t('multi.everything', { count: elementCount })
+                  : t('multi.count', { count: elementCount })}
           </h2>
           <p className="selection-subtitle">
-            {primary.locked ? t('inspector.lockedHint') : t('inspector.dragHint')}
+            {primary.locked
+              ? t('inspector.lockedHint')
+              : grouped === 'group'
+                ? t('group.hint')
+                : primary.groupId && elementCount === 1
+                  ? t('group.memberHint')
+                  : grouped === 'mixed'
+                    ? t('group.offer')
+                    : t('inspector.dragHint')}
           </p>
         </div>
       </div>
@@ -393,7 +501,7 @@ function InspectorSelection({ elementCount }: { elementCount: number }) {
       ) : null}
 
       {!imageSelected ? (
-        <div className="control-block">
+        <div className="control-block" data-styles-text>
           <span className="control-label">{t('inspector.stroke')}</span>
           <div className="swatch-row">
             <ColorPicker
@@ -528,60 +636,12 @@ function InspectorSelection({ elementCount }: { elementCount: number }) {
       ) : null}
 
       {fontAvailable ? (
-        <div className="control-block">
-          <span className="control-label">{t('inspector.fontFamily')}</span>
-          <div
-            className="segmented font-family-row"
-            role="group"
-            aria-label={t('inspector.fontFamily')}
-          >
-            {FONT_FAMILIES.map((family) => (
-              <button
-                key={family}
-                type="button"
-                className={`seg-btn seg-font ${fontFamilyOf(primary) === family ? 'is-active' : ''}`}
-                style={{ fontFamily: fontForFamily(family) }}
-                aria-pressed={fontFamilyOf(primary) === family}
-                aria-label={t(`inspector.font.${family}` as MessageKey)}
-                title={t(`inspector.font.${family}` as MessageKey)}
-                onClick={() => updateSelectedFontFamily(family)}
-              >
-                {t(`inspector.font.${family}` as MessageKey)}
-              </button>
-            ))}
-          </div>
-        </div>
-      ) : null}
-
-      {fontAvailable ? (
-        <div className="control-block">
-          <div className="control-label-row">
-            <span className="control-label">{t('inspector.fontSize')}</span>
-            <FontSizeField
-              value={fontSizeOf(primary)}
-              onCommit={updateSelectedFontSize}
-              label={t('inspector.fontSize')}
-            />
-          </div>
-          <div
-            className="segmented toolbar-position"
-            role="group"
-            aria-label={t('inspector.fontSize')}
-          >
-            {TEXT_SIZE_PRESETS.map(([value, key]) => (
-              <button
-                key={value}
-                type="button"
-                className={`seg-btn seg-text ${fontSizeOf(primary) === value ? 'is-active' : ''}`}
-                aria-pressed={fontSizeOf(primary) === value}
-                aria-label={`${t(key)} ${value}`}
-                title={`${t(key)} ${value}`}
-                onClick={() => updateSelectedFontSize(value)}
-              >
-                {t(key)}
-              </button>
-            ))}
-          </div>
+        <TypeControls
+          family={fontFamilyOf(primary)}
+          size={fontSizeOf(primary)}
+          onFamily={updateSelectedFontFamily}
+          onSize={updateSelectedFontSize}
+        >
           <div className="segmented" role="group" aria-label={t('inspector.textAlignment')}>
             <button
               type="button"
@@ -610,6 +670,25 @@ function InspectorSelection({ elementCount }: { elementCount: number }) {
             >
               <AlignRight size={14} aria-hidden="true" />
             </button>
+          </div>
+        </TypeControls>
+      ) : null}
+
+      {linearEl ? (
+        <div className="control-block">
+          <span className="control-label">{t('inspector.path')}</span>
+          <div className="segmented" role="group" aria-label={t('inspector.path')}>
+            {([false, true] as const).map((elbow) => (
+              <button
+                key={String(elbow)}
+                type="button"
+                className={`seg-btn seg-text ${Boolean(linearEl.elbow) === elbow ? 'is-active' : ''}`}
+                aria-pressed={Boolean(linearEl.elbow) === elbow}
+                onClick={() => useStore.getState().setSelectedElbow(elbow)}
+              >
+                {t(elbow ? 'inspector.pathElbow' : 'inspector.pathStraight')}
+              </button>
+            ))}
           </div>
         </div>
       ) : null}
@@ -731,6 +810,8 @@ function InspectorBoard() {
   const penDetected = useStore((s) => s.penDetected);
   const snapOnHold = useStore((s) => s.snapOnHold);
   const snapOnRelease = useStore((s) => s.snapOnRelease);
+  const drawOnce = useStore((s) => s.drawOnce);
+  const setDrawOnce = useStore((s) => s.setDrawOnce);
   const fingerSelect = useStore((s) => s.fingerSelect);
   const setFingerSelect = useStore((s) => s.setFingerSelect);
   const setPenOnly = useStore((s) => s.setPenOnly);
@@ -764,6 +845,7 @@ function InspectorBoard() {
       <div className="switch-group">
         <Switch label={t('motion.less')} checked={reduced} onChange={toggleMotion} />
         <Switch label={t('board.white')} checked={whiteBoard} onChange={toggleWhiteBoard} />
+        <Switch label={t('store.drawOnce')} checked={drawOnce} onChange={() => setDrawOnce(!drawOnce)} />
         <Switch label={t('inspector.dotGrid')} checked={doc.appState.grid} onChange={toggleGrid} />
         <Switch label={t('inspector.snap')} checked={doc.appState.snap} onChange={toggleSnap} />
         <Switch
@@ -1181,7 +1263,10 @@ export function InspectorPanel() {
                         <InspectorSelection elementCount={selection.length} />
                       </>
                     ) : (
-                      <BoardOverview />
+                      <>
+                        {tool === 'text' ? <NextText /> : null}
+                        <BoardOverview />
+                      </>
                     )}
                   </div>
                 </div>

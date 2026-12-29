@@ -100,6 +100,17 @@ fn clean_name(name: &str) -> String {
     plain.trim().to_string()
 }
 
+/// The name from System Settings. Apps opened from Finder have no hostname variable.
+#[cfg(target_os = "macos")]
+fn system_device_name() -> Option<String> {
+    let output = std::process::Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()?;
+    let name = String::from_utf8(output.stdout).ok()?;
+    Some(name.trim().to_string())
+}
+
 /// The name a maker sells the tablet under where it is set, otherwise the model code.
 #[cfg(target_os = "android")]
 fn system_device_name() -> Option<String> {
@@ -112,7 +123,7 @@ fn system_device_name() -> Option<String> {
         })
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 fn system_device_name() -> Option<String> {
     None
 }
@@ -1026,6 +1037,25 @@ mod tests {
         assert!(!device_name().is_empty());
     }
 
+    /// An exported file may only ever become a new, plainly named file in one folder.
+    #[test]
+    fn saved_exports_stay_in_their_folder_and_never_overwrite() {
+        assert_eq!(safe_file_name("%C5%9Fema.png"), "şema.png");
+        assert_eq!(safe_file_name("..%2F..%2Fetc%2Fpasswd"), "-..-etc-passwd");
+        assert_eq!(safe_file_name("%00"), "-");
+        assert_eq!(safe_file_name(""), "drawizz");
+
+        let dir = std::env::temp_dir().join(format!("drawizz-save-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let first = write_new_file(&dir, "plan.png", b"one").expect("first");
+        let second = write_new_file(&dir, "plan.png", b"two").expect("second");
+        assert_eq!(first.file_name().unwrap(), "plan.png");
+        assert_eq!(second.file_name().unwrap(), "plan (1).png");
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
+        assert_eq!(std::fs::read(&second).unwrap(), b"two");
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
     /// Clearing the cache must empty the given folders and report the bytes, while leaving
     /// the folder itself in place — WebView2 expects its layout to exist on next start.
     #[cfg(target_os = "windows")]
@@ -1304,6 +1334,17 @@ fn app_storage_bytes(app: &tauri::AppHandle) -> u64 {
             .ok()
             .map(|dir| folder_bytes(&dir))
             .unwrap_or(0);
+        // On a Mac the boards live in WebKit's own folder, outside the app data directory.
+        #[cfg(target_os = "macos")]
+        let data = data
+            + app
+                .path()
+                .home_dir()
+                .map(|home| {
+                    let id = &app.config().identifier;
+                    folder_bytes(&home.join("Library").join("WebKit").join(id))
+                })
+                .unwrap_or(0);
         data + cache
     }
 }
@@ -1362,15 +1403,116 @@ fn startup_file_slot() -> &'static Mutex<Option<String>> {
     STARTUP_FILE.get_or_init(|| Mutex::new(None))
 }
 
+fn is_board_file(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".drawizz")
+}
+
 /// Picks the first command-line argument that looks like a Drawizz board file.
 fn startup_file_from_args() -> Option<String> {
     for arg in std::env::args().skip(1) {
         let trimmed = arg.trim_matches('"');
-        if trimmed.to_ascii_lowercase().ends_with(".drawizz") {
+        if is_board_file(trimmed) {
             return Some(trimmed.to_string());
         }
     }
     None
+}
+
+/// Finder hands files over as an event, both at launch and while the app is running. The
+/// path waits in the same slot, and the event tells an already loaded window to collect it.
+#[cfg(target_os = "macos")]
+fn open_board_urls(app: &tauri::AppHandle, urls: &[tauri::Url]) {
+    use tauri::Emitter;
+    let path = urls
+        .iter()
+        .filter_map(|url| url.to_file_path().ok())
+        .map(|path| path.to_string_lossy().to_string())
+        .find(|path| is_board_file(path));
+    let Some(path) = path else { return };
+    if let Ok(mut guard) = startup_file_slot().lock() {
+        *guard = Some(path);
+    }
+    let _ = app.emit("open-board-file", ());
+}
+
+/// Reduces a suggested name to a plain file name that cannot leave the Downloads folder.
+#[cfg(any(target_os = "macos", test))]
+fn safe_file_name(encoded: &str) -> String {
+    let decoded = percent_encoding::percent_decode_str(encoded).decode_utf8_lossy();
+    let cleaned: String = decoded
+        .chars()
+        .map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':') { '-' } else { c })
+        .collect();
+    let name = cleaned.trim().trim_start_matches('.').trim();
+    if name.is_empty() {
+        "drawizz".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// Writes a new file, numbering the name rather than replacing one that already exists.
+#[cfg(any(target_os = "macos", test))]
+fn write_new_file(
+    dir: &std::path::Path,
+    name: &str,
+    bytes: &[u8],
+) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write;
+    let as_path = std::path::Path::new(name);
+    let stem = as_path.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = as_path
+        .extension()
+        .map(|ext| format!(".{}", ext.to_string_lossy()))
+        .unwrap_or_default();
+    for attempt in 0..1000 {
+        let candidate = if attempt == 0 {
+            dir.join(name)
+        } else {
+            dir.join(format!("{stem} ({attempt}){extension}"))
+        };
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(mut file) => {
+                file.write_all(bytes)?;
+                return Ok(candidate);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
+/// Saves an exported file to Downloads and shows it in Finder.
+///
+/// The Mac web view cancels link downloads, so exports arrive here as raw bytes. The folder
+/// is chosen here and the name is reduced to a plain file name, so the page can only ever
+/// add a new file to Downloads.
+#[tauri::command]
+fn save_download(app: tauri::AppHandle, request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::Manager;
+        let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+            return Err("bad-body".to_string());
+        };
+        let name = request
+            .headers()
+            .get("x-file-name")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        let dir = app.path().download_dir().map_err(|error| error.to_string())?;
+        let path = write_new_file(&dir, &safe_file_name(name), bytes)
+            .map_err(|error| error.to_string())?;
+        // The file is already saved; failing to show it is not worth an error.
+        let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(path).spawn();
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, request);
+        Err("unsupported-platform".to_string())
+    }
 }
 
 /// Returns the board file the app was launched with, and the file's contents.
@@ -1429,8 +1571,15 @@ pub fn run() {
             open_app_folder,
             app_cache_info,
             clear_app_cache,
-            take_startup_file
+            take_startup_file,
+            save_download
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Drawizz");
+        .build(tauri::generate_context!())
+        .expect("error while running Drawizz")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &_event {
+                open_board_urls(_app, urls);
+            }
+        });
 }

@@ -1,3 +1,4 @@
+import { commandText } from '../utils/platform';
 import { en, tr, type MessageKey } from './messages';
 
 export type Lang = 'en' | 'tr';
@@ -20,7 +21,7 @@ export function getActiveLang(): Lang {
 }
 
 export function translate(lang: Lang, key: MessageKey, params?: MessageParams): string {
-  const template = dictionaries[lang][key] ?? en[key] ?? key;
+  const template = commandText(dictionaries[lang][key] ?? en[key] ?? key);
   if (!params) return template;
   return template.replace(/\{(\w+)\}/g, (whole, name: string) => {
     const value = params[name];

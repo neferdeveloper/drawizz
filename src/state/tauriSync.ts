@@ -165,6 +165,13 @@ export async function takeStartupFile(): Promise<StartupFile | null> {
   }
 }
 
+/** Calls back when a board file is opened while the app is already running (macOS). */
+export async function onBoardFileOpened(callback: () => void): Promise<() => void> {
+  if (!isDesktopShell()) return () => {};
+  const { listen } = await import('@tauri-apps/api/event');
+  return listen('open-board-file', callback);
+}
+
 export function syncErrorKey(error: unknown): string | null {
   const message = error instanceof Error ? error.message : String(error);
   if (

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Copy,
+  GitBranchPlus,
   Group,
   ListChecks,
   Lock,
@@ -20,11 +21,15 @@ import { useStore } from '../../state/store';
 import { IconButton } from '../ui/IconButton';
 import { elementTypeLabel } from '../../utils/format';
 import { groupStateOf } from '../../domain/operations';
+import { canBranch } from '../../domain/branch';
 
 export function SelectionActions({ bounds, vp }: { bounds: Bounds; vp: Viewport }) {
   const selection = useStore((s) => s.selection);
   const el = useStore((s) => s.doc?.elements[selection[0]!]);
   const grouped = useStore((s) => groupStateOf(s.doc?.elements ?? {}, s.selection));
+  const shownCount = useStore(
+    (s) => s.doc?.order.reduce((n, id) => n + Number(!s.doc!.elements[id]?.hidden), 0) ?? 0,
+  );
   const canvas = useStore((s) => s.canvasSize);
   const rail = useStore((s) => s.railMode);
   const focus = useStore((s) => s.focusMode);
@@ -41,6 +46,7 @@ export function SelectionActions({ bounds, vp }: { bounds: Bounds; vp: Viewport 
   }, []);
   if (!el || focus || !canvas.w) return null;
   const single = selection.length === 1;
+  const everything = !single && selection.length === shownCount;
   const canEdit = single && !el.locked && el.type !== 'image' && el.type !== 'freehand';
   const left = vp.x + bounds.x * vp.zoom;
   const top = vp.y + bounds.y * vp.zoom;
@@ -69,7 +75,11 @@ export function SelectionActions({ bounds, vp }: { bounds: Bounds; vp: Viewport 
     >
       <div className="selection-tools" ref={tools}>
         <span className="selection-kind">
-          {single ? elementTypeLabel(el.type, t) : t.count('element', selection.length)}
+          {single
+            ? elementTypeLabel(el.type, t)
+            : t(grouped === 'group' ? 'group.count' : everything ? 'multi.everything' : 'multi.count', {
+                count: selection.length,
+              })}
         </span>
         <IconButton
           label={t('multi.start')}
@@ -83,19 +93,25 @@ export function SelectionActions({ bounds, vp }: { bounds: Bounds; vp: Viewport 
             <PencilLine size={16} />
           </IconButton>
         )}
+        {single && !multi && canBranch(el) && (
+          <IconButton label={t('branch.add')} onClick={() => state().addBranch()}>
+            <GitBranchPlus size={16} />
+          </IconButton>
+        )}
         <IconButton label={t('motion.duplicate')} onClick={() => state().duplicateSelection()}>
           <Copy size={16} />
         </IconButton>
         {grouped !== 'none' && (
-          <IconButton
-            label={t(grouped === 'group' ? 'group.ungroup' : 'group.group')}
-            active={grouped === 'group'}
+          <button
+            type="button"
+            className="selection-word"
             onClick={() =>
               grouped === 'group' ? state().ungroupSelection() : state().groupSelection()
             }
           >
             {grouped === 'group' ? <Ungroup size={16} /> : <Group size={16} />}
-          </IconButton>
+            {t(grouped === 'group' ? 'group.ungroup' : 'group.group')}
+          </button>
         )}
         <IconButton
           label={t(el.locked ? 'motion.unlock' : 'motion.lock')}

@@ -334,16 +334,36 @@ export interface ShapeLabelLayout {
   shrunk: boolean;
 }
 
-/** Rough width of one line in the UI sans stack, in pixels. */
-export function measureLineWidth(text: string, fontSize: number): number {
-  return text.length * fontSize * 0.55;
+/** Average letter width per em. The handwriting runs narrow, the typewriter wide. */
+const LETTER_WIDTH: Record<FontFamily, number> = { sans: 0.55, serif: 0.52, hand: 0.45, mono: 0.61 };
+
+/** Rough width of one line, in pixels. */
+export function measureLineWidth(
+  text: string,
+  fontSize: number,
+  family: FontFamily = 'sans',
+): number {
+  return text.length * fontSize * LETTER_WIDTH[family];
 }
 
 /**
  * Wraps a label to a width, keeping explicit newlines and, where possible,
  * whole words. A single word longer than the line is broken by character.
  */
-export function wrapLabelText(text: string, fontSize: number, maxWidth: number): string[] {
+export function wrapLabelText(
+  text: string,
+  fontSize: number,
+  maxWidth: number,
+  family: FontFamily = 'sans',
+): string[] {
+  return wrapText(text, maxWidth, (line) => measureLineWidth(line, fontSize, family));
+}
+
+export function wrapText(
+  text: string,
+  maxWidth: number,
+  measure: (line: string) => number,
+): string[] {
   const out: string[] = [];
   for (const paragraph of text.split('\n')) {
     const words = paragraph.split(/\s+/).filter(Boolean);
@@ -354,7 +374,7 @@ export function wrapLabelText(text: string, fontSize: number, maxWidth: number):
     let current = '';
     for (const word of words) {
       const candidate = current ? `${current} ${word}` : word;
-      if (measureLineWidth(candidate, fontSize) <= maxWidth) {
+      if (measure(candidate) <= maxWidth) {
         current = candidate;
         continue;
       }
@@ -362,14 +382,14 @@ export function wrapLabelText(text: string, fontSize: number, maxWidth: number):
         out.push(current);
         current = '';
       }
-      if (measureLineWidth(word, fontSize) <= maxWidth) {
+      if (measure(word) <= maxWidth) {
         current = word;
         continue;
       }
       // A single word too wide for the line: break it across lines.
       let chunk = '';
       for (const char of word) {
-        if (measureLineWidth(chunk + char, fontSize) <= maxWidth) {
+        if (measure(chunk + char) <= maxWidth) {
           chunk += char;
         } else {
           if (chunk) out.push(chunk);
@@ -399,11 +419,11 @@ export function shapeLabelLayout(el: ShapeElement): ShapeLabelLayout | null {
   const availableH = Math.max(10, Math.abs(el.h) * inset.h - 6);
   const requested = Math.max(MIN_LABEL_FONT, label.fontSize);
   let fontSize = requested;
-  let lines = wrapLabelText(label.text, fontSize, availableW);
+  let lines = wrapLabelText(label.text, fontSize, availableW, label.fontFamily);
   const heightOf = (count: number, size: number) => count * size * 1.25;
   while (fontSize > MIN_LABEL_FONT && heightOf(lines.length, fontSize) > availableH) {
-    fontSize -= 1;
-    lines = wrapLabelText(label.text, fontSize, availableW);
+    fontSize = Math.max(MIN_LABEL_FONT, fontSize - 1);
+    lines = wrapLabelText(label.text, fontSize, availableW, label.fontFamily);
   }
   const shrunk = fontSize < requested;
   // Still too tall at the floor: keep the lines that fit rather than drawing
@@ -431,14 +451,31 @@ export function shapeLabelLayout(el: ShapeElement): ShapeLabelLayout | null {
   };
 }
 
-export function linearLabelPosition(el: Extract<Element, { type: 'arrow' | 'line' }>): {
-  x: number;
-  y: number;
-} {
+/**
+ * Where a connector's label goes. Its baseline is drawn a little above this point. The label
+ * stands next to the line rather than on it, so a line going down does not strike it through.
+ * On an elbow it belongs to the last stretch: several branches share the first one.
+ */
+export function linearLabelPosition(el: LinearLike): Point {
   const pts = linearPoints(el);
-  const a = pts[0] ?? { x: el.x, y: el.y };
-  const b = pts[pts.length - 1] ?? a;
-  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  const b = pts[pts.length - 1] ?? { x: el.x, y: el.y };
+  const a = (pts.length > 2 ? pts[pts.length - 2] : pts[0]) ?? b;
+  const middle = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  const length = Math.hypot(b.x - a.x, b.y - a.y);
+  if (!el.label || length === 0) return middle;
+  const { text, fontSize, fontFamily } = el.label;
+  const lines = text.split('\n');
+  const across = Math.max(...lines.map((line) => measureLineWidth(line, fontSize, fontFamily))) / 2;
+  const up = (lines.length * fontSize * 1.25) / 2;
+  // Straight away from the line, to its upper side, until the label's box is clear of it.
+  const steep = Math.abs(b.y - a.y) / length;
+  const level = Math.abs(b.x - a.x) / length;
+  const side = Math.sign((b.x - a.x) * (b.y - a.y)) || 1;
+  const away = steep * (across + 6) + level * (up + 4);
+  return {
+    x: middle.x + side * steep * away,
+    y: middle.y - level * away - up + fontSize * 0.98 + 8,
+  };
 }
 
 export function fontForFamily(family: FontFamily): string {

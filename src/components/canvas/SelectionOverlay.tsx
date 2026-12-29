@@ -1,5 +1,5 @@
 import { connectDots, type Side } from './connect';
-import { HANDLES, handlePoint, worldToScreen } from '../../domain/geometry';
+import { handlePoint, worldToScreen, type Handle } from '../../domain/geometry';
 import type { GuideLine } from '../../domain/guides';
 import type { Bounds, Point, Viewport } from '../../domain/types';
 
@@ -8,6 +8,7 @@ const connectorRotation: Record<Side, number> = { top: -90, right: 0, bottom: 90
 interface SelectionOverlayProps {
   viewport: Viewport;
   bounds: Bounds | null;
+  handles: Handle[];
   showHandles: boolean;
   endpoints: { start: Point; end: Point } | null;
   connectBounds: Bounds | null;
@@ -21,6 +22,7 @@ export const ROTATE_HANDLE_OFFSET = 30;
 export function SelectionOverlay({
   viewport,
   bounds,
+  handles,
   showHandles,
   endpoints,
   connectBounds,
@@ -102,8 +104,24 @@ export function SelectionOverlay({
         : null}
 
       {screen && showHandles && !marquee
-        ? HANDLES.map((handle) => {
-            const p = worldToScreen(viewport, handlePoint(bounds!, handle).x, handlePoint(bounds!, handle).y);
+        ? handles.map((handle) => {
+            const at = handlePoint(bounds!, handle);
+            const p = worldToScreen(viewport, at.x, at.y);
+            // Without the pair above and below, the side handles set a width: bars, not squares.
+            const bar = !handles.includes('n') && (handle === 'e' || handle === 'w');
+            if (bar) {
+              return (
+                <rect
+                  key={handle}
+                  className={`selection-handle handle-${handle}`}
+                  x={p.x - 3}
+                  y={p.y - 7}
+                  width={6}
+                  height={14}
+                  rx={3}
+                />
+              );
+            }
             return (
               <rect
                 key={handle}
